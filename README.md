@@ -1,1 +1,62 @@
-# NVT-Home-Server
+# NVT Home Server · 0.1.0 thử nghiệm
+
+Bộ cài dịch vụ cho Linux ARM64 đã chạy trên microSD. Chưa thử trên TX3 Mini thật. Không kèm firmware, image, DTB hoặc công cụ ghi eMMC.
+
+## 1. Xác định bo mạch trước khi boot
+
+Trong terminal Android chạy `sh /sdcard/Download/android-info.sh` sau khi tải file vào Download, hoặc dùng `adb shell sh < android-info.sh` từ Linux. Gửi kết quả kèm ảnh nhãn đáy và mã PCB nếu có. Không gửi mật khẩu, URL chứa khóa hay số serial.
+
+Đối chiếu SoC, RAM, Ethernet, chip lưu trữ và mã PCB với hướng dẫn của đúng image. Chỉ thử bản Armbian arm64 có quy trình boot ngoài đã kiểm chứng cho bo đó. Kiểm tra checksum của nhà phát hành. Một số cách kích hoạt multiboot có thể đổi môi trường boot trong máy. Nếu chưa rõ, dừng ở đây. Không chạy update.zip, cài vào eMMC hay sửa bootloader.
+
+Sau khi boot SD kiểm tra `lsblk -o NAME,SIZE,TYPE,MOUNTPOINTS`, `swapon --show`, Ethernet, nhiệt độ và khởi động nguội. Không cho mount hay dùng swap trên bộ nhớ trong. Tắt máy, tháo SD và xác nhận Android vẫn chạy trước khi triển khai.
+
+## 2. Cài từ Linux trên box
+
+Dùng hệ thống riêng, ưu tiên Debian 12 arm64 với systemd 252 trở lên, Python 3.11+, CA certificates, mạng LAN tin cậy và IP đặt trước trên router. Tải ZIP từ GitHub rồi giải nén hoặc clone repo bằng Git. Từ thư mục mã nguồn chạy
+
+```sh
+python3 install.py
+python3 -m unittest -v
+sudo python3 install.py --install
+```
+
+Lệnh đầu chỉ kiểm tra. Trình cài từ chối nếu không nhận diện được phân vùng gốc trực tiếp trên SD qua sysfs. Kiểm tra này không bảo đảm hành vi của firmware hay mọi mount phụ. Lệnh cuối cài gói apt, tải MediaMTX v1.22.1 ARM64 từ GitHub và kiểm tra SHA256 theo metadata release. Cần Internet khi cài. Nhập IP TX3, URL RTSP đầy đủ đã thử được với C1C (mã hóa URL ký tự đặc biệt trong thông tin đăng nhập) và mật khẩu mới riêng cho NVT. Dùng video H.264. Không chuyển mã.
+
+Cấu hình riêng nằm trong /opt/nvt/*.json, chỉ root đọc. Chạy lại bộ cài sẽ thay cấu hình, giữ SQLite. Nếu apt cài Mosquitto dở dang, kiểm tra dịch vụ trước khi thử lại. Không dùng chung broker có sẵn.
+
+## 3. Vận hành và tích hợp
+
+Thay BOX bằng IP TX3. Dùng tài khoản admin. HTTP Basic không mã hóa thông tin đăng nhập. Chỉ dùng trong LAN cô lập, không mở cổng Internet, không đưa mật khẩu vào mã frontend. Không dùng chung mật khẩu Android hoặc camera.
+
+| Địa chỉ | Chức năng |
+|---|---|
+| http://BOX:8080/ | Trạng thái MQTT và Solar, điều khiển xem camera và bật chế độ tự mở khi có chuông |
+| http://BOX:8888/c1c/ | Đăng nhập trước trên Safari, thử phát HLS |
+| http://BOX:8888/c1c/index.m3u8 | Luồng HLS MPEG-TS cho iPad |
+| http://BOX:8889/c1c/ | WebRTC, cần UDP 8189 trong LAN |
+| GET /api/status | JSON gồm mqtt, now, ring, watts và age tính bằng giây |
+| GET /api/history | Cặp [Unix giây, W] trong 24 giờ qua |
+
+API dùng cổng 8080. Thử từ LAN sau khi cài, curl sẽ hỏi mật khẩu. Lệnh thứ hai tạo sự kiện chuông thử, không điều khiển cổng.
+
+```sh
+curl -u admin -H 'Content-Type: application/json' -d '{"watts":850}' http://BOX:8080/api/solar
+curl -u admin -H 'Content-Type: text/plain' -d 1 http://BOX:8080/api/doorbell
+curl -u admin http://BOX:8080/api/status
+```
+
+HTTP 202 nghĩa là đã xếp hàng. Broker chỉ nghe 127.0.0.1:1883. Tiến trình cục bộ có thể gửi cùng payload đến nvt/solar và nvt/doorbell, không retain. Mỗi phút lưu mẫu đầu, dọn mẫu quá 30 ngày khi ghi. Trang ẩn số sau 120 giây mất dữ liệu. Chuông cách nhau dưới 3 giây được gộp. Dashboard cục bộ có thể nghe nvt/dashboard/camera với {"open_seconds":30} hoặc đọc trường ring mỗi 2 giây. Trang NVT cần mở, bật tùy chọn tự xem và cho phép phát video. Safari có thể yêu cầu thao tác phát và đăng nhập riêng từng cổng.
+
+Chưa sửa các ứng dụng hiện hữu. Cần bộ gửi LAN chuyển charge_power_sum (W) sang watts và chuyển tín hiệu chuông sang POST. Trang Cloudflare HTTPS cần proxy HTTPS cùng nguồn có xác thực để tránh trộn HTTP, không nhúng thẳng URL LAN vào Worker. Chưa tích hợp điều khiển thiết bị thật.
+
+## 4. Kiểm tra sau cài
+
+```sh
+systemctl status nvt nvt-camera mosquitto
+sudo journalctl -u nvt -u nvt-camera -n 50 --no-pager
+mosquitto_sub -h 127.0.0.1 -t nvt/dashboard/camera -C 1
+```
+
+Mở terminal thứ hai gửi chuông thử. Kiểm tra phát HLS trên iPad, WebRTC trên trình duyệt mới, ngắt rồi nối mạng camera, kiểm tra lịch sử sau reboot. Che thông tin nhạy cảm trước khi chia sẻ log. Sao lưu /var/lib/nvt/history.db khi đã dừng nvt. Dừng và tắt tự chạy bằng `sudo systemctl disable --now nvt nvt-camera mosquitto` trên box chuyên dụng.
+
+systemd bật dịch vụ khi Linux đã boot. Thử tắt máy đúng cách rồi ngắt và cấp lại nguồn để xác minh box tự bật và chọn SD. Theo dõi nhiệt, bộ nhớ, dung lượng và video ít nhất 24 giờ trước khi dùng thường xuyên.

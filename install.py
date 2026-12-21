@@ -1,0 +1,140 @@
+"""NVT Home Server. No disk or bootloader operations."""
+import getpass
+import hashlib
+import io
+import ipaddress
+import json
+import os
+import platform
+import re
+import shutil
+import subprocess
+import sys
+import tarfile
+import urllib.request
+from pathlib import Path
+from urllib.parse import urlsplit
+
+HOME = Path('/opt/nvt')
+VERSION = 'v1.22.1'
+
+
+def output(*args):
+    return subprocess.check_output(args, text=True).strip()
+
+
+def run(*args):
+    subprocess.run(args, check=True)
+
+
+def check():
+    if platform.system() != 'Linux' or platform.machine() != 'aarch64':
+        sys.exit('Cần Linux aarch64')
+    if output('dpkg', '--print-architecture') != 'arm64' or not Path('/run/systemd/system').exists():
+        sys.exit('Cần Debian/Ubuntu arm64 + systemd')
+    for path in ('/', '/boot', '/var', '/opt', '/etc', '/usr', '/tmp', '/home', '/root'):
+        if not Path(path).exists():
+            continue
+        src = output('findmnt', '-no', 'SOURCE', '-T', path).split('[')[0]
+        print(path, src)
+        if path != '/' and src == 'tmpfs':
+            continue
+        disk = output('lsblk', '-ndo', 'PKNAME', src)
+        if not re.fullmatch('mmcblk[0-9]+', disk) or Path('/sys/block', disk, 'device/type').read_text().strip() != 'SD':
+            sys.exit('Không xác minh được microSD tại ' + path)
+    if shutil.disk_usage('/').free < 1024**3:
+        sys.exit('Cần trống ít nhất 1 GiB')
+    print('Đã xác minh các đường dẫn cài đặt trên SD hoặc tmpfs')
+
+
+def download():
+    api = 'https://api.github.com/repos/bluenviron/mediamtx/releases/tags/' + VERSION
+    with urllib.request.urlopen(api, timeout=30) as response:
+        assets = json.load(response)['assets']
+    asset, = [a for a in assets if re.fullmatch(r'mediamtx_.*_linux_arm64(v8)?\.tar\.gz', a['name'])]
+    with urllib.request.urlopen(asset['browser_download_url'], timeout=120) as response:
+        data = response.read(64000000)
+    if asset.get('digest') != 'sha256:' + hashlib.sha256(data).hexdigest():
+        sys.exit('Thiếu hoặc sai SHA256 MediaMTX')
+    with tarfile.open(fileobj=io.BytesIO(data), mode='r:gz') as archive:
+        return archive.extractfile('mediamtx').read()
+
+
+def write(path, data, mode=0o600):
+    temp = path.with_suffix('.new')
+    temp.write_bytes(data if isinstance(data, bytes) else data.encode())
+    temp.chmod(mode)
+    temp.replace(path)
+
+
+def service(name, command, after):
+    write(Path('/etc/systemd/system', name+'.service'), f"""[Unit]
+Description=NVT {name}
+Wants=network-online.target
+After=network-online.target {after}
+StartLimitIntervalSec=0
+[Service]
+DynamicUser=yes
+StateDirectory={name}
+WorkingDirectory=/opt/nvt
+LoadCredential=config:/opt/nvt/{name}.json
+ExecStart={command}
+Restart=always
+RestartSec=8
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+UMask=0077
+[Install]
+WantedBy=multi-user.target
+""", 0o644)
+
+
+def install():
+    if os.geteuid() or int(output('systemctl','--version').split()[1]) < 252:
+        sys.exit('Cần sudo và systemd >= 252')
+    ip = str(ipaddress.IPv4Address(input('IPv4 LAN cố định của TX3: ').strip()))
+    if not any(ipaddress.ip_address(ip) in ipaddress.ip_network(net) for net in
+               ['192.168.0.0/16','172.16.0.0/12','10.0.0.0/8']) or (' '+ip+'/') not in output('ip','-4','addr'):
+        sys.exit('IP LAN chưa gán')
+    source = getpass.getpass('URL RTSP C1C đầy đủ: ').strip()
+    if urlsplit(source).scheme != 'rtsp' or not urlsplit(source).hostname:
+        sys.exit('URL RTSP không hợp lệ')
+    password = getpass.getpass('Mật khẩu admin và camera (ít nhất 16 ký tự chữ/số ASCII): ')
+    if not re.fullmatch('[a-zA-Z0-9]{16,96}', password):
+        sys.exit('Mật khẩu không hợp lệ')
+    binary = download()
+    broker = Path('/etc/mosquitto/conf.d/nvt.conf')
+    if Path('/etc/mosquitto/mosquitto.conf').exists() and not broker.exists():
+        sys.exit('Máy đã có Mosquitto riêng. Dừng để giữ cấu hình cũ.')
+    run('apt-get','update')
+    run('apt-get','install','-y','mosquitto','mosquitto-clients','python3-waitress','python3-paho-mqtt')
+    HOME.mkdir(exist_ok=True, mode=0o755)
+    write(broker, 'listener 1883 127.0.0.1\nallow_anonymous true\nmessage_size_limit 16384\n', 0o644)
+    write(HOME/'mediamtx', binary, 0o755)
+    write(HOME/'server.py', Path(__file__).with_name('server.py').read_bytes(), 0o644)
+    write(HOME/'nvt.json', json.dumps(dict(ip=ip, password=password)))
+    write(HOME/'nvt-camera.json', json.dumps(dict(
+        logLevel='error', rtsp=False, rtmp=False, srt=False,
+        hlsAddress=ip+':8888', hlsVariant='mpegts', hlsSegmentCount=5,
+        webrtcAddress=ip+':8889', webrtcLocalUDPAddress=ip+':8189',
+        webrtcAdditionalHosts=[ip], authInternalUsers=[dict(user='admin', **{'pass':password},
+        permissions=[dict(action='read', path='c1c')])],
+        paths=dict(c1c=dict(source=source, rtspTransport='tcp')))))
+    service('nvt-camera','/opt/nvt/mediamtx %d/config','')
+    service('nvt','/usr/bin/python3 /opt/nvt/server.py','mosquitto.service')
+    run('systemctl','daemon-reload')
+    for name in ['mosquitto','nvt-camera','nvt']:
+        run('systemctl','enable',name)
+        run('systemctl','restart',name)
+    import time
+    time.sleep(5)
+    run('systemctl','is-active','mosquitto','nvt-camera','nvt')
+    print('http://'+ip+':8080/ • admin')
+
+
+if __name__ == '__main__':
+    check()
+    if sys.argv[1:] == ['--install']:
+        install()

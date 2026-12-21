@@ -1,0 +1,168 @@
+from contextlib import closing
+import base64
+import hmac
+import json
+import math
+import os
+import sqlite3
+import time
+from pathlib import Path
+
+DB = '/var/lib/nvt/history.db'
+PAGE = """<!doctype html><html lang="vi"><meta charset=utf-8>
+<meta name=viewport content="width=device-width,initial-scale=1">
+<title>NVT Home Server</title>
+<style>
+body{margin:auto;max-width:820px;background:#0b1926;color:#edf6ff;font:17px system-ui;padding:5vw}
+section{padding:22px;background:#152d40;margin:16px 0;border-radius:18px}
+b,a{color:#70e5ce}strong{font-size:36px}button,a{display:inline-block;padding:12px;margin:4px;border:0;border-radius:12px;background:#234761;font:inherit;color:white}
+button{background:#70e5ce;color:#092336}video{width:100%;max-height:55vh}small{color:#a5bfd2}
+</style>
+<small>TX3 MINI &nbsp; / &nbsp; v0.1.0</small><h1>NVT Home Server</h1>
+<b id="status">Đang kết nối…</b>
+<section><small>CÔNG SUẤT SOLAR</small><p><strong id="watts">—</strong></p>
+<span id="age"></span> · <a href="/api/history">Lịch sử 24 giờ</a></section>
+<section><small>EZVIZ C1C</small><h2 id="bell">Camera cổng</h2>
+<video controls muted playsinline id="cam" hidden></video>
+<button onclick="play()">Xem HLS</button><button onclick="stopCam()">Đóng</button>
+<a id="hls">Đăng nhập HLS ↗</a><a id="rtc">WebRTC ↗</a><p><label><input type=checkbox id="auto"> Mở camera 30 giây khi có chuông</label></p></section>
+<script>
+function el(id){return document.getElementById(id)}
+var cam=el('cam'),last=0,timer;
+el('hls').href='http://'+location.hostname+':8888/c1c/';
+el('rtc').href='http://'+location.hostname+':8889/c1c/';
+function play(){clearTimeout(timer);cam.hidden=false;cam.src='http://'+location.hostname+':8888/c1c/index.m3u8';cam.play().catch(function(){el('bell').textContent='Hãy mở HLS trực tiếp để đăng nhập hoặc dùng WebRTC'})}
+function stopCam(){clearTimeout(timer);cam.pause();cam.removeAttribute('src');cam.load();cam.hidden=true}
+el('auto').checked=localStorage.auto==='1';
+el('auto').onchange=function(){localStorage.auto=this.checked?'1':'0'};
+function poll(){fetch('/api/status').then(function(r){return r.json()}).then(function(s){
+el('status').textContent=s.mqtt?'MQTT đã kết nối':'MQTT mất kết nối';
+el('watts').textContent=s.age!==null&&s.age<120?s.watts+' W':'—';
+el('age').textContent=s.age===null?'Chưa nhận dữ liệu':s.age+' giây trước';
+if(s.ring>last && s.now-s.ring<30 && el('auto').checked){play();timer=setTimeout(stopCam,(30-s.now+s.ring)*1000)}
+last=s.ring;el('bell').textContent=s.now-last<30?'Có khách ở cổng':'Camera cổng'
+}).catch(function(){el('status').textContent='Mất kết nối máy chủ';el('watts').textContent='—'}).then(function(){setTimeout(poll,2000)})}
+poll()
+</script></html>"""
+connected = False
+sample = None
+ring = 0
+saved = None
+
+
+def init():
+    with closing(sqlite3.connect(DB)) as db, db:
+        db.execute('CREATE TABLE IF NOT EXISTS solar(t INTEGER PRIMARY KEY,w REAL)')
+
+
+def ingest(topic, payload, now):
+    global ring
+    if topic == 'nvt/doorbell' and payload == b'1' and now-ring >= 3:
+        ring = now
+        return True
+    if topic != 'nvt/solar' or len(payload) > 4096:
+        return False
+    w = parse_watts(payload)
+    if w is None:
+        return False
+    return record(now, w)
+
+
+def parse_watts(payload):
+    try:
+        w = json.loads(payload)['watts']
+        if type(w) not in (float, int) or not 0 <= w <= 10000000 or not math.isfinite(w):
+            return None
+    except (ValueError, KeyError, TypeError, RecursionError):
+        return None
+    return w
+
+
+def record(now, w):
+    global sample, saved
+    sample = now, w
+    if saved != now//60:
+        with closing(sqlite3.connect(DB)) as db, db:
+            db.execute('INSERT OR REPLACE INTO solar VALUES(?,?)', sample)
+            db.execute('DELETE FROM solar WHERE t < ?', (now-30*86400,))
+        saved = now//60
+    return False
+
+
+def mqtt_start():
+    import paho.mqtt.client as mqtt
+    client = mqtt.Client()
+
+    def connect(c, userdata, flags, rc):
+        global connected
+        connected = rc == 0
+        if connected:
+            c.subscribe([('nvt/solar',0), ('nvt/doorbell',1)])
+
+    def disconnect(*args):
+        global connected
+        connected = False
+
+    def message(c, userdata, msg):
+        if not msg.retain and ingest(msg.topic, msg.payload, int(time.time())):
+            c.publish('nvt/dashboard/camera', '{"open_seconds":30}', qos=1)
+
+    client.on_connect = connect
+    client.on_disconnect = disconnect
+    client.on_message = message
+    client.connect_async('127.0.0.1')
+    client.loop_start()
+    return client
+
+
+def app(env, start):
+    headers = [('Cache-Control','no-store'),('X-Frame-Options','SAMEORIGIN')]
+    if not hmac.compare_digest(env.get('HTTP_AUTHORIZATION','').encode(), token):
+        start('401 Unauthorized', headers+[('WWW-Authenticate','Basic realm="NVT"')])
+        return [b'Login required']
+    path = env['PATH_INFO']
+    now = int(time.time())
+    mime = 'application/json'
+    if path == '/':
+        body = PAGE
+        mime = 'text/html; charset=utf-8'
+    elif path in ('/api/solar','/api/doorbell') and env['REQUEST_METHOD']=='POST':
+        length = int(env.get('CONTENT_LENGTH') or 0)
+        if not 0 < length <= 4096:
+            start('400 Bad Request', headers)
+            return [b'Invalid length']
+        payload = env['wsgi.input'].read(length)
+        if path.endswith('solar'):
+            if parse_watts(payload) is None:
+                start('400 Bad Request', headers)
+                return [b'Invalid solar data']
+        elif payload != b'1':
+            start('400 Bad Request', headers)
+            return [b'Invalid ring']
+        if not connected or client.publish('nvt/'+path.split('/')[-1], payload, qos=1).rc:
+            start('503 Service Unavailable', headers)
+            return [b'MQTT offline']
+        start('202 Accepted', headers+[('Content-Type',mime)])
+        return [b'{"queued":true}']
+    elif path == '/api/status':
+        value = sample
+        body = json.dumps(dict(mqtt=connected, now=now, ring=ring,
+            watts=value[1] if value else None, age=now-value[0] if value else None))
+    elif path == '/api/history':
+        with closing(sqlite3.connect(DB)) as db, db:
+            body = json.dumps(db.execute('SELECT t,w FROM solar WHERE t>=? ORDER BY t',
+                                         (now-86400,)).fetchall())
+    else:
+        start('404 Not Found',headers)
+        return [b'']
+    start('200 OK',headers+[('Content-Type',mime)])
+    return [body.encode()]
+
+
+if __name__ == '__main__':
+    from waitress import serve
+    cfg = json.loads((Path(os.environ['CREDENTIALS_DIRECTORY'])/'config').read_text())
+    token = b'Basic '+base64.b64encode(('admin:'+cfg['password']).encode())
+    init()
+    client = mqtt_start()
+    serve(app, host=cfg['ip'], port=8080, threads=3, max_request_body_size=4096)
