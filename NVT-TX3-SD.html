@@ -1,0 +1,85 @@
+<!doctype html><html lang="vi"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>NVT • Chuẩn bị microSD</title>
+<style>
+body{background:#0b2030;color:#eef6ff;font:16px/1.6 system-ui;margin:4vh auto;padding:0 4vw;max-width:820px}
+article{padding:clamp(14px,3vw,28px);background:#142f42;border:1px solid #305265;border-radius:20px;margin:18px 0}
+h1,h2{line-height:1.25;margin:8px 0 18px}h2{font-size:21px}b,a{color:#73e2d1}strong{color:#ffda92}label{display:block;margin:12px 0}input{max-width:100%}
+button,input::file-selector-button{cursor:pointer;border:0;border-radius:9px;padding:11px;background:#77e5cf;color:#082432;font-weight:bold;margin-right:8px}
+pre{white-space:pre-wrap;overflow-wrap:anywhere;color:#b9d9f2;font:15px/1.6 monospace}
+</style>
+<b>NVT HOME SERVER • TX3 MINI / GXL P281</b>
+<h1>Chuẩn bị thẻ microSD 32 GB</h1>
+Mở tệp này bằng Chrome hoặc Edge trên máy tính. Công cụ chỉ đọc tệp anh chọn, không gửi dữ liệu và không tự ghi thẻ.
+<article><h2>1 · Kiểm tra bản Armbian</h2>
+Trên <a href="https://armbian.com/boards/aml-s9xx-box" target="_blank" rel="noreferrer">trang aml-s9xx-box</a>, tìm đúng hàng <b>Debian 13 Trixie · Minimal (CLI) · current</b>. Tải Direct download và lưu SHA cùng hàng bằng Save link as. Giữ tên gốc của image và để nguyên dạng nén. Nếu SHA hiện trong trình duyệt, lưu dưới dạng văn bản.
+<label>Image .img.xz <input type=file id=img></label>
+<label>Mã kiểm tra .sha <input type=file id=sha></label>
+<button id=verify>So khớp SHA-256</button><pre id=result>Đang chờ hai tệp.</pre></article>
+<article><h2>2 · Ghi thẻ khi SHA khớp</h2>
+<strong>Ghi image sẽ xóa toàn bộ thẻ. Sao lưu trước và tháo các ổ USB khác.</strong>
+<p>Dùng <a href="https://etcher.balena.io/" target="_blank" rel="noreferrer">balenaEtcher</a> → Flash from file → chọn đúng image vừa kiểm tra → Select target → kiểm tra đầu đọc và thẻ 32 GB (khoảng 29,8 GiB) → Flash. Chờ ghi và xác minh xong. Nếu không chắc ổ nào là thẻ, dừng lại.</p>
+Tháo rồi cắm lại thẻ vào máy tính. Nếu Windows yêu cầu Format hoặc Initialize, chọn Cancel. Nếu không thấy phân vùng chứa extlinux, dừng và chụp Disk Management. Không khởi động box lúc này.
+</article>
+<article><h2>3 · Đọc cấu hình trên thẻ</h2>
+Chọn thư mục gốc của phân vùng BOOT chứa extlinux, dtb và các tệp khởi động. Nếu trình duyệt hỏi Upload, dữ liệu chỉ được đọc trong trang này. Chỉ chọn phân vùng thẻ.
+<label><input type=file webkitdirectory multiple id=boot></label>
+<pre id=report>Chưa chọn thư mục BOOT.</pre>
+<a hidden id=save download="extlinux.conf">Tải cấu hình đề xuất để xem</a>
+<p><strong>Dừng trước khi kích hoạt multiboot.</strong> Gửi ảnh kết quả bước 3 để kiểm tra. Chưa chép tệp đề xuất lên thẻ, chưa bấm Reset hoặc chạy update.zip. Việc khởi động ngoài có thể thay đổi biến môi trường boot trên bộ nhớ trong.</p></article>
+<script>
+'use strict';
+const el=id=>document.getElementById(id),out=(id,msg)=>el(id).textContent=msg;
+let seq=0;
+for(const id of ['img','sha'])el(id).onchange=()=>{seq++;out('result','Cần kiểm tra lại.')};
+el('verify').onclick=async()=>{
+ const i=++seq,show=m=>{if(i===seq)out('result',m)};
+ try{
+ const f=el('img').files[0],s=el('sha').files[0];
+ if(!f||!s||s.size>32768||!/^Armbian_.*_Aml-s9xx-box_trixie_current_.*_minimal\.img\.xz$/i.test(f.name))
+ throw Error('Chọn đúng image Trixie current minimal và tệp SHA dạng văn bản.');
+ const row=(await s.text()).trim().match(/^([a-f0-9]{64})\s+\*?(?:\.\/)?([^\r\n]+)$/i);
+ if(!row||row[2]!==f.name)throw Error('Tên trong SHA không trùng image. Tải lại cả hai cùng phiên bản.');
+ if(f.size>900*1024**2||!crypto.subtle)throw Error('Không thể kiểm tra tệp trong trình duyệt này.');
+ show('Đang tính SHA-256…');
+ const data=await f.arrayBuffer();
+ if(new DataView(data).getUint32(0)!==0xfd377a58)throw Error('Sai định dạng XZ.');
+ const sum=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',data)),x=>x.toString(16).padStart(2,'0')).join('');
+ show((sum===row[1].toLowerCase()?'KHỚP • Có thể ghi thẻ ở bước 2.':'KHÔNG KHỚP • Không ghi thẻ.')+'\n'+f.name+'\n'+sum);
+ }catch(e){show('DỪNG • '+e.message)}
+};
+const dt='meson-gxl-s905w-tx3-mini.dtb';
+function propose(src){
+ if((src.match(/^\s*label\s+\S+/gim)||[]).length!==1||(src.match(/^[ \t]*append[ \t]+/gim)||[]).length!==1||/^\s*(?:include|fdtdir|devicetreedir|devicetree|config)\s/im.test(src))throw Error('Cần xem thủ công cấu trúc extlinux.');
+ const lines=src.split(/\r?\n/),ids=lines.map((l,i)=>/^\s*fdt\s+/i.test(l)?i:-1).filter(i=>i>=0);
+ if(ids.length>1)throw Error('Có nhiều dòng FDT.');
+ let path='/dtb/amlogic/';
+ if(ids.length){
+ const match=lines[ids[0]].match(/^\s*fdt\s+(\/(?:boot\/)?dtb\/amlogic\/)\S+\.dtb\s*$/i);
+ if(!match)throw Error('Đường dẫn FDT lạ.');
+ path=match[1];lines.splice(ids[0],1);
+ }
+ lines.splice(lines.findIndex(l=>/^\s*append\s+/i.test(l)),0,'  FDT '+path+dt);
+ return lines.join('\n');
+}
+let run=0;
+el('boot').onchange=async e=>{
+ const n=++run,link=el('save'),log=[];
+ link.hidden=true;URL.revokeObjectURL(link.href);
+ try{
+ const files=new Map(Array.from(e.target.files,f=>[f.webkitRelativePath.split('/').slice(1).join('/').toLowerCase(),f]));
+ const read=async key=>{const f=files.get(key);if(!f||!f.size||f.size>1048576)throw Error('Không đọc được '+key);return f.text()};
+ for(const key of ['extlinux/extlinux.conf','dtb/amlogic/'+dt,'dtb/amlogic/meson-gxl-s905w-p281.dtb','u-boot-s905x-s912','u-boot.ext','aml_autoscript'])log.push((files.has(key)?'Có   ':'Thiếu ')+key);
+ for(const key of files.keys())if(/^(aml_autoscript|s905_autoscript|boot\.scr|boot\.cmd)$/.test(key)){
+ const cmds=(await read(key)).match(/\b(saveenv|env\s+save|mmc\s+(?:write|erase)|store\s+write|nand\s+write)\b/ig);
+ if(cmds)log.push('CẢNH BÁO • '+key+' chứa '+[...new Set(cmds)].join(', ')+'. Cần kiểm tra trước khi boot.');
+ }
+ const src=await read('extlinux/extlinux.conf');
+ log.push('Cấu hình gốc',src.slice(0,3000));
+ if(!files.has('dtb/amlogic/'+dt)||!files.has('u-boot-s905x-s912'))throw Error('Thiếu tệp cho TX3 Mini. Không dùng tệp từ image khác.');
+ const conf=propose(src);
+ log.push('FDT dự kiến → '+dt,'Bản sao U-Boot dự kiến → u-boot-s905x-s912 thành u-boot.ext trên thẻ. Chưa thực hiện.');
+ if(n===run){link.href=URL.createObjectURL(new Blob([conf],{type:'text/plain'}));link.hidden=false}
+ }catch(err){log.push('DỪNG • '+err.message)}
+ if(n===run)out('report',log.join('\n'));
+};
+</script></html>
