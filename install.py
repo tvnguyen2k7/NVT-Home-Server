@@ -1,5 +1,4 @@
 """NVT Home Server. No disk or bootloader operations."""
-import getpass
 import hashlib
 import io
 import ipaddress
@@ -108,9 +107,9 @@ WantedBy=multi-user.target
 
 def ask_password():
     print('Tạo mật khẩu mới cho web NVT và luồng xem camera, khác mật khẩu EZVIZ.')
-    print('Dùng 16–96 ký tự A-Z, a-z, 0-9. Khi gõ hoặc dán, màn hình sẽ không hiện ký tự.')
+    print('Dùng 16–96 ký tự A-Z, a-z, 0-9.')
     while True:
-        password = getpass.getpass('Mật khẩu NVT mới: ')
+        password = input('Mật khẩu NVT mới: ')
         errors = []
         if not password:
             errors.append('Chưa nhận được ký tự nào.')
@@ -124,7 +123,7 @@ def ask_password():
         if errors:
             print(' '.join(errors), 'Mời nhập lại.')
             continue
-        if password == getpass.getpass('Nhập lại mật khẩu NVT để xác nhận: '):
+        if password == input('Nhập lại mật khẩu NVT để xác nhận: '):
             return password
         print('Hai lần nhập không khớp. Mời nhập lại mật khẩu NVT.')
 
@@ -136,7 +135,8 @@ def install():
     if not any(ipaddress.ip_address(ip) in ipaddress.ip_network(net) for net in
                ['192.168.0.0/16','172.16.0.0/12','10.0.0.0/8']) or (' '+ip+'/') not in output('ip','-4','addr'):
         sys.exit('IP LAN chưa gán')
-    source = getpass.getpass('URL RTSP C1C đầy đủ: ').strip()
+    print('Lưu ý: URL camera và mật khẩu NVT sẽ hiện rõ khi nhập. Không chia sẻ ảnh có thông tin này.')
+    source = input('URL RTSP C1C đầy đủ: ').strip()
     if urlsplit(source).scheme != 'rtsp' or not urlsplit(source).hostname:
         sys.exit('URL RTSP không hợp lệ')
     password = ask_password()
