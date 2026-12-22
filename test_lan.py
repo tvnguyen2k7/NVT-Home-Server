@@ -35,3 +35,40 @@ class LanTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(r.status,401)
         r=await self.c.post('/lan/command',headers=dict(self.h,Origin='https://example.org'))
         self.assertEqual(r.status,403)
+
+
+class MaskedTokenTests(unittest.TestCase):
+    def test_terminal(self):
+        import os, pty, select, sys
+        for data, expected in [(b'sampleX\x7f123\r', 'sample123'),
+                               (b'ab\x15XYZ\r', 'XYZ'), (b'xyz\x03', None)]:
+            pid, fd = pty.fork()
+            if not pid:
+                os.execl(sys.executable, sys.executable, '-c', """
+import termios, lan
+old = termios.tcgetattr(0)
+try:
+    value = lan.masked_token()
+except KeyboardInterrupt:
+    value = None
+assert termios.tcgetattr(0) == old
+assert value == """ + repr(expected))
+            try:
+                self.assertTrue(select.select([fd], [], [], 5)[0])
+                self.assertEqual(os.read(fd,1024), b'Gateway Token: ')
+                os.write(fd,data)
+                buf=b''
+                while select.select([fd], [], [], 5)[0]:
+                    try:
+                        block=os.read(fd,1024)
+                    except OSError:
+                        break
+                    if not block:
+                        break
+                    buf+=block
+                self.assertEqual(os.waitpid(pid,0)[1],0)
+                self.assertFalse(buf.strip(b'*\r\n\b '))
+                if expected:
+                    self.assertEqual(buf.count(b'*'),sum(32<=b<=126 for b in data))
+            finally:
+                os.close(fd)
