@@ -55,6 +55,22 @@ class LanTests(unittest.IsolatedAsyncioTestCase):
         r=await self.c.post('/lan/command',headers=dict(self.h,Origin='https://example.org'))
         self.assertEqual(r.status,403)
 
+    async def test_secondary_devices(self):
+        import lan
+        cfg=dict(ip='192.168.1.6',cookie='session=test',control=True,clients={'127.0.0.1':'view'})
+        self.assertTrue(lan.access(cfg,cfg['ip']))
+        self.assertIsNone(lan.access(cfg,'192.168.1.7'))
+        with patch('lan.session',return_value=cfg):
+            for path in ('/lan/command','/lan/logout','/lan/sync','/lan/prefs','/api/solar','/api/doorbell'):
+                r=await self.c.post(path,headers=self.h,json={'action':'write'})
+                self.assertEqual(r.status,403,path)
+            self.assertFalse(lan.access(cfg,'127.0.0.1'))
+            cfg['clients'].clear()
+            r=await self.c.get('/lan/state',headers=dict(self.h,**{'X-Forwarded-For':cfg['ip']}))
+            self.assertEqual(r.status,401)
+            self.assertEqual(await r.json(),dict(error='ip',ip='127.0.0.1'))
+            self.assertEqual(lan.solar_cfg(cfg),lan.solar_cfg(dict(cfg,clients={'192.168.1.10':'control'})))
+
     async def test_house_images(self):
         from pathlib import Path
         import tempfile
