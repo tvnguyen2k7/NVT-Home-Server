@@ -97,6 +97,18 @@ class Tests(unittest.TestCase):
             self.assertEqual(s.app(env, start), [b'new'])
             self.assertEqual(results, ['401', '503', '200'])
 
+    def test_preview_diagnostics(self):
+        from unittest.mock import patch
+        camera = s.Preview()
+        camera.times = [90, 99, 100]
+        camera.latest = (99.8, b'private')
+        with patch.object(s.time, 'monotonic', return_value=100):
+            data = camera.stats()
+            self.assertEqual(data['fps_5s'], .4)
+            self.assertEqual(data['jpeg_age_ms'], 200)
+            self.assertNotIn('private', json.dumps(data))
+            self.assertFalse(camera.running)
+
     def test_ring(self):
         self.assertTrue(s.ingest('nvt/doorbell', b'1', 100))
         self.assertFalse(s.ingest('nvt/doorbell', b'1', 101))
