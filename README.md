@@ -1,4 +1,4 @@
-# NVT Home Server · 0.2.2 thử nghiệm
+# NVT Home Server · 0.2.3 thử nghiệm
 
 Bộ cài dịch vụ cho Linux ARM64 đã chạy trên microSD. Chưa thử trên TX3 Mini thật. Không kèm firmware, image, DTB hoặc công cụ ghi eMMC.
 
@@ -74,3 +74,8 @@ Các lượt xem dùng chung một kết nối RTSP bổ sung tới C1C. Khi kh�
 TX3 đọc RTSP và nén JPEG trên hai luồng xử lý riêng. Bộ nén lấy khung mới nhất, bỏ các khung trung gian và giữ kết nối thêm 15 giây sau yêu cầu cuối. Khi không nhận được khung nào trước lúc ngắt, lần thử kế tiếp dùng thông số mở RTSP cũ.
 
 Mở /api/preview sau khi xem ít nhất 10 giây. fps_5s là tốc độ tạo JPEG trung bình trong 5 giây. skipped tính cả khung chủ động bỏ khi chuyển từ 20 xuống 8 hình/giây. retries đếm lần thử lại. jpeg_age_ms là tuổi ảnh trên máy chủ tính từ khi nén xong. drift_ms đo mức trễ tăng thêm theo thời gian video so với thời điểm tốt nhất trong cùng phiên. Số này không đo độ trễ tuyệt đối từ camera đến iPad. fallback cho biết có đang dùng cấu hình mở RTSP dự phòng hay không.
+
+
+### v0.2.3
+
+Khôi phục cách giải mã và nén của v0.2.1, giữ 768×432 và mục tiêu 8 hình/giây. Dừng sau khoảng 5 giây không có yêu cầu. Trong /api/preview, mode classic xác nhận bản sửa. decoded_fps_5s đo tốc độ giải mã đầu vào. fps_5s đo tốc độ tạo JPEG. max_gap_ms là khoảng ngắt dài nhất giữa các ảnh gần đây hoặc từ ảnh cuối tới lúc đo trong cửa sổ 5 giây, trả về null khi không có mẫu. Các số này đo trên TX3.
