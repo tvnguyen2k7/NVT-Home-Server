@@ -100,12 +100,16 @@ class Tests(unittest.TestCase):
     def test_preview_diagnostics(self):
         from unittest.mock import patch
         camera = s.Preview()
+        camera.decoded_times.extend([91, 98, 99, 100])
         camera.times = [90, 99, 100]
         camera.latest = (99.8, b'private')
         with patch.object(s.time, 'monotonic', return_value=100):
             data = camera.stats()
             self.assertEqual(data['fps_5s'], .4)
             self.assertEqual(data['jpeg_age_ms'], 200)
+            self.assertEqual(data['decoded_fps_5s'], .6)
+            self.assertEqual(data['max_gap_ms'], 1000)
+            self.assertEqual(data['mode'], 'classic')
             self.assertNotIn('private', json.dumps(data))
             self.assertFalse(camera.running)
 
