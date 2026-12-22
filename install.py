@@ -109,15 +109,15 @@ WantedBy=multi-user.target
 
 def ask_password():
     print('Tạo mật khẩu mới cho web NVT và luồng xem camera, khác mật khẩu EZVIZ.')
-    print('Dùng 16–96 ký tự A-Z, a-z, 0-9.')
+    print('Dùng 8–96 ký tự A-Z, a-z, 0-9.')
     while True:
         password = input('Mật khẩu NVT mới: ')
         errors = []
         if not password:
             errors.append('Chưa nhận được ký tự nào.')
         else:
-            if not 16 <= len(password) <= 96:
-                errors.append(f'Đã nhận {len(password)} ký tự, cần 16–96.')
+            if not 8 <= len(password) <= 96:
+                errors.append(f'Đã nhận {len(password)} ký tự, cần 8–96.')
             if any(ch.isspace() for ch in password):
                 errors.append('Có khoảng trắng hoặc ký tự cách.')
             if re.search(r'[^a-zA-Z0-9\s]', password):
@@ -261,3 +261,4 @@ if __name__ == '__main__':
         upgrade_preview()
     if args.install:
         install()
+
