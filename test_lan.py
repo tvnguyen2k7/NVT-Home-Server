@@ -159,3 +159,55 @@ class SetupTests(unittest.IsolatedAsyncioTestCase):
                 self.assertFalse(lan.session()['control'])
                 self.assertEqual(lan.session()['ids'],['CHG1'])
                 self.assertEqual(os.stat(lan.SESSION).st_mode & 0o777,0o600)
+
+class GuardTests(unittest.TestCase):
+    def test_wireless_guard(self):
+        import lan
+        from unittest.mock import Mock
+        scope={'__name__':'test'}
+        exec(lan.WIFI_SCRIPT,scope)
+        run=scope['run']=Mock(return_value=['wpa_state=DISCONNECTED'])
+        scope['disconnected']=Mock(return_value=False)
+        check=scope['check']
+        self.assertEqual(check(3),0)
+        run.assert_not_called()
+        scope['disconnected'].return_value=True
+        self.assertEqual(check(check(check(0))),3)
+        run.assert_not_called()
+        self.assertEqual(check(3),0)
+        run.assert_called_with('reconnect')
+        run.reset_mock()
+        run.return_value=['wpa_state=COMPLETED']
+        check(3)
+        run.assert_called_once_with('status')
+        run.reset_mock()
+        scope['disconnected'].side_effect=[True,False]
+        run.return_value=['wpa_state=DISCONNECTED']
+        check(3)
+        run.assert_called_once_with('status')
+
+    def test_watchdog(self):
+        import lan,socket,os
+        for address in ('/run/systemd/notify','@test'):
+            with patch.dict(os.environ,NOTIFY_SOCKET=address), patch('socket.socket') as mock:
+                lan.heartbeat()
+                mock.assert_called_once_with(socket.AF_UNIX,socket.SOCK_DGRAM)
+                mock.return_value.__enter__.return_value.sendto.assert_called_once_with(
+                    b'WATCHDOG=1',address.replace('@',chr(0)))
+
+    def test_transitions(self):
+        import lan
+        m=lan.Monitor()
+        for v in (True,False,False,True,True):
+            m.track('MQTT',v)
+        self.assertEqual([e[2] for e in m.events],[True,False])
+        for i in range(100):
+            m.track('Gateway',bool(i%2))
+        self.assertEqual(len(m.events),32)
+
+class WatchTests(unittest.IsolatedAsyncioTestCase):
+    async def test_no_heartbeat_for_dead_collector(self):
+        import lan
+        with patch('lan.heartbeat') as notify:
+            await lan.Monitor().watch(None,None,SimpleNamespace(done=lambda:True))
+            notify.assert_not_called()
