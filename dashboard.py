@@ -105,16 +105,16 @@ def build(raw):
     s=s.replace("$('sync').onclick=function(){if(demo)", "$('sync').onclick=function(){if(nvtLocal)return pair();if(demo)")
     return s
 
-def application(ip, password, html):
+def application(ip, password, html, port=8443):
     from aiohttp import web, ClientSession, ClientTimeout, DummyCookieJar, WSMsgType
     from yarl import URL
     import secrets
     from aiohttp import CookieJar
     from collections import OrderedDict
     sessions=OrderedDict()
-    origin='https://'+ip+':8443'
+    origin='https://'+ip+':'+str(port)
     auth='Basic '+base64.b64encode(('admin:'+password).encode()).decode()
-    token='__Host-nvtSession'
+    token='__Host-nvtSession' if port==8443 else '__Host-nvtPad'
     app=web.Application(client_max_size=2**20)
     async def resources(app):
         nonlocal http
@@ -255,7 +255,17 @@ WantedBy=multi-user.target
 
 if __name__=='__main__':
     import sys
-    if len(sys.argv)>1:
+    if sys.argv[1:]==['--ipad']:
+        from aiohttp import web
+        d=Path(os.environ['CREDENTIALS_DIRECTORY'])
+        cfg=json.loads((d/'config').read_text())
+        ctx=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        ctx.minimum_version=ctx.maximum_version=ssl.TLSVersion.TLSv1_2
+        ctx.set_alpn_protocols(['http/1.1'])
+        ctx.load_cert_chain(d/'cert',d/'key')
+        web.run_app(application(cfg['ip'],cfg['password'],(ROOT/'dashboard.html').read_text(),8444),
+                    host=cfg['ip'],port=8444,ssl_context=ctx,access_log=None)
+    elif len(sys.argv)>1:
         import install,uuid
         if len(sys.argv)!=3 or sys.argv[1]!='--usb-root-uuid':
             sys.exit('Cần --usb-root-uuid UUID')
