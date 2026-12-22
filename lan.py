@@ -1,7 +1,6 @@
 """Optional LAN dashboard sharing the existing NVT HTTP listener."""
 import asyncio
 import base64
-import getpass
 import hmac
 import io
 import json
@@ -56,12 +55,45 @@ def headers(cookie):
             'Content-Type':'text/plain;charset=UTF-8','User-Agent':'NVT-Home-Server/1.0.1'}
 
 
+def masked_token():
+    import termios
+    with open('/dev/tty', 'r+b', buffering=0) as tty:
+        fd = tty.fileno()
+        old = termios.tcgetattr(fd)
+        mode = termios.tcgetattr(fd)
+        mode[3] &= ~(termios.ECHO | termios.ICANON | termios.ECHONL)
+        mode[3] |= termios.ISIG
+        mode[6][termios.VMIN] = 1
+        mode[6][termios.VTIME] = 0
+        chars = []
+        try:
+            termios.tcsetattr(fd, termios.TCSANOW, mode)
+            tty.write(b'Gateway Token: ')
+            while True:
+                ch = tty.read(1)
+                if not ch or ch in (b'\x03', b'\x04'):
+                    raise KeyboardInterrupt
+                if ch in (b'\r', b'\n'):
+                    return ''.join(chars)
+                if ch in (b'\x08', b'\x7f', b'\x15'):
+                    count = len(chars) if ch == b'\x15' else min(1, len(chars))
+                    if count:
+                        del chars[-count:]
+                        tty.write(b'\b \b' * count)
+                elif 32 <= ch[0] <= 126:
+                    chars.append(chr(ch[0]))
+                    tty.write(b'*')
+        finally:
+            termios.tcsetattr(fd, termios.TCSADRAIN, old)
+            tty.write(b'\n')
+
+
 async def pair(ipad,control):
     import ipaddress
     ip=ipaddress.IPv4Address(ipad)
     if not ip.is_private or ip.is_loopback:
         sys.exit('Cần IP Wi-Fi của iPad')
-    code=re.sub(r'^Bearer\s+','',getpass.getpass('Gateway Token (ẩn): ').strip(),flags=re.I)
+    code=re.sub(r'^Bearer\s+','',masked_token().strip(),flags=re.I)
     if len(code)<32:
         sys.exit('Token quá ngắn')
     async with ClientSession(timeout=ClientTimeout(total=25),cookie_jar=DummyCookieJar()) as client:
@@ -229,7 +261,10 @@ if __name__=='__main__':
     elif len(sys.argv)==3 and sys.argv[1]=='install':
         install_lan(str(uuid.UUID(sys.argv[2])))
     elif len(sys.argv)==3 and sys.argv[1] in ('pair','pair-control'):
-        asyncio.run(pair(sys.argv[2],sys.argv[1]=='pair-control'))
+        try:
+            asyncio.run(pair(sys.argv[2],sys.argv[1]=='pair-control'))
+        except KeyboardInterrupt:
+            sys.exit('Đã hủy ghép Gateway.')
     elif sys.argv[1:]==['remove']:
         import install
         Path('/etc/systemd/system/nvt.service.d/90-lan.conf').unlink(missing_ok=True)
