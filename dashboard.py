@@ -1,4 +1,5 @@
 """LAN dashboard for NVT. Keep camera and doorbell traffic on the TX3."""
+import mq_house
 import asyncio
 import base64
 import hashlib
@@ -135,6 +136,8 @@ def application(ip, password, html, port=8443):
                 raise web.HTTPForbidden()
         elif not hmac.compare_digest(req.headers.get('Authorization','').encode(),auth.encode()):
             raise web.HTTPUnauthorized(headers={'WWW-Authenticate':'Basic realm="NVT Dashboard"'})
+        if path in mq_house.IMAGES and req.method in ('GET','HEAD'):
+            return mq_house.image_response(ROOT,path)
         if path=='/':
             if sid not in sessions:
                 sid=secrets.token_urlsafe(32)
@@ -190,6 +193,8 @@ def application(ip, password, html, port=8443):
                 jar.clear()
             return web.Response(body=await r.read(),status=r.status,headers=headers,content_type='application/json')
 
+    for path in mq_house.IMAGES:
+        app.router.add_get(path,handle)
     for path in ['/', '/camera.jpg','/api/status','/solar','/state']:
         app.router.add_get(path,handle)
     for name in ['pair','prefs','mq-config','command','sync','learn','logout']:
@@ -220,6 +225,7 @@ def install_dashboard():
     if ('IP Address:'+ip) not in subprocess.check_output(
             ['openssl','x509','-in',str(cert),'-noout','-ext','subjectAltName'], text=True).strip().splitlines()[-1].strip().split(', '):
         sys.exit('IP đã thay đổi, cần cấp lại chứng chỉ Dashboard')
+    mq_house.install_images(ROOT,CLOUD,write)
     write(ROOT/'dashboard.html',html,0o644)
     write(ROOT/'dashboard.py',Path(__file__).read_bytes(),0o644)
     write(Path('/etc/systemd/system/nvt-dashboard.service'),"""[Unit]
