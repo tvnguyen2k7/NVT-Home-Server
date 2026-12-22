@@ -84,3 +84,12 @@ Khôi phục cách giải mã và nén của v0.2.1, giữ 768×432 và mục ti
 ### v0.2.4
 
 MJPEG ưu tiên /Streaming/Channels/102 (mode sub-102), sau đó /h264/ch1/sub/av_stream (sub-h264) nếu chưa nhận được ảnh. Khi cả hai không hoạt động, dùng URL gốc (main). HLS và WebRTC giữ nguyên. Với C1C 768×432, mục tiêu 10 FPS cho luồng phụ. Xem mode và input_size tại /api/preview trong khi mở MJPEG. Khi dừng, mode trở về idle.
+
+
+## Dashboard iPad v1.0.1 trên TX3
+
+Yêu cầu NVT v0.2.4 đang chạy. Từ thư mục dự án, chạy `sudo python3 dashboard.py --usb-root-uuid UUID` với UUID gốc đã kiểm tra. Lệnh xác minh ổ USB, tải giao diện từ mq-dashboard-ipad.tvnguyen2k7.workers.dev và chỉ chấp nhận đúng SHA256 đã kiểm tra. Khi nội dung thay đổi, lệnh dừng để tránh vá nhầm. Cần Internet khi cài. Không thay đổi nvt-camera, nvt, Android hay Worker. Dịch vụ riêng nvt-dashboard chạy trên cổng 8443.
+
+Mở https://IP-TX3:8443 trong LAN. Chứng chỉ cục bộ tự ký cho IP, hạn 365 ngày. Đối chiếu SHA256 chứng chỉ với kết quả SSH trước khi nhập thông tin. Xem lại bằng `sudo openssl x509 -in /opt/nvt/dashboard.crt -noout -fingerprint -sha256`. Nếu Safari không cho xác minh, dừng trước khi gửi mật khẩu. Không mở cổng ra Internet. Dùng admin NVT. Chọn Chỉ xem camera TX3 để thử riêng hoặc ghép Gateway Token từ Smart Home Control. Trình duyệt lưu bố cục riêng theo địa chỉ. Sử dụng đồng bộ cài đặt trên bản Cloudflare trước và khôi phục tại bản TX3 nếu đã có bản lưu. Kiểm tra lại ánh xạ cổng. Cookie phiên Cloudflare nằm trong RAM của dịch vụ, có thể cần ghép lại sau khi khởi động lại hoặc hết phiên.
+
+Chạm nút Camera trên đầu trang. Trong Cài đặt → Camera cổng và chuông cửa, chọn khung phải, thời gian tự đóng và tự mở theo chuông. Khi Dashboard mở ở tiền cảnh, sự kiện nvt/doorbell hiển thị camera. Kiểm tra bằng `mosquitto_pub -t nvt/doorbell -m 1`. Chuông không tự điều khiển cổng. Mở cổng là lệnh thật và hiển thị camera. Hình ảnh và trạng thái chuông đi qua TX3 nội bộ. API thiết bị, cài đặt và WebSocket Solar dùng Worker qua HTTPS/WSS. Thời tiết dùng Open-Meteo. Dừng dịch vụ riêng bằng `sudo systemctl disable --now nvt-dashboard`.
