@@ -211,3 +211,55 @@ class WatchTests(unittest.IsolatedAsyncioTestCase):
         with patch('lan.heartbeat') as notify:
             await lan.Monitor().watch(None,None,SimpleNamespace(done=lambda:True))
             notify.assert_not_called()
+
+class RecoveryTests(unittest.IsolatedAsyncioTestCase):
+    def test_dependencies(self):
+        import lan
+        s='Id=nvt.service\nActiveState=active\nUnitFileState=enabled\nWants=nvt-wifi.service\nNRestarts=2\n\nId=nvt-wifi.service\nUnitFileState=static\nActiveState=active'
+        with patch('subprocess.run',return_value=SimpleNamespace(stdout=s)):
+            rows=lan.startup_report()
+        self.assertTrue(rows[0]['auto'] and rows[-1]['auto'])
+        self.assertEqual(rows[0]['retries'],2)
+        self.assertFalse(rows[1]['auto'])
+        with patch('subprocess.run',side_effect=OSError):
+            self.assertEqual(lan.startup_report(),[])
+
+    async def test_events_restart(self):
+        import lan,tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as tmp:
+            m=lan.Monitor()
+            m.path=Path(tmp)/'log.json'
+            for i in range(80):
+                m.track('MQTT',bool(i%2))
+            with patch('lan.write_journal',return_value=False):
+                await m.flush()
+                self.assertFalse(m.disk_ok)
+            await m.flush()
+            self.assertEqual(len(lan.read_journal(m.path)),64)
+            self.assertEqual(lan.read_journal(m.path),m.archive)
+            with patch('lan.write_journal') as w:
+                await m.flush()
+                w.assert_not_called()
+            m.path.write_text('{')
+            self.assertEqual(lan.read_journal(m.path),[])
+
+    def test_storage_recovery(self):
+        import server as s, tempfile,queue,sqlite3
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as tmp, patch.multiple(s,DB=str(Path(tmp)/'solar.db'),
+            history_ok=None,history_last=None,sample=None,saved=None,ring=0,pending=queue.Queue(1)):
+            s.init()
+            with patch('sqlite3.connect',side_effect=sqlite3.OperationalError('database locked')) as connect:
+                s.enqueue_sample(120,400)
+                s.enqueue_sample(121,420)
+                connect.assert_not_called()
+                self.assertFalse(s.persist(s.pending.get_nowait()))
+                self.assertFalse(s.history_ok)
+                self.assertTrue(s.ingest('nvt/doorbell',b'1',122))
+            self.assertTrue(s.persist(s.sample))
+            self.assertTrue(s.history_ok)
+            s.init()
+            self.assertEqual(s.history_last,121)
+            self.assertTrue(s.persist((122,410)))
+            self.assertEqual(s.history_last,121)
