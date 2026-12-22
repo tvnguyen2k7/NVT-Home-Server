@@ -57,7 +57,65 @@ def page(html):
     html=html.replace("function send(d,c,value){","function send(d,c,value){if(!state.lanControl)return msg('Điều khiển đang tắt trên HTTP');")
     html=html.replace("b.disabled=!!test||demo||!a", "b.disabled=!state.lanControl||!!test||demo||!a")
     html=html.replace("b.textContent=test||demo?", "b.textContent=!state.lanControl?'Chỉ xem':test||demo?")
-    html=html.replace('v1.0.1 · Camera','v1.0.4 · Camera')
+    html=html.replace('v1.0.1 · Camera','v1.0.5 · Camera')
+    html=html.replace('</style>','''
+#cards button[data-a],#openGate{touch-action:manipulation}
+#cards button[data-a]:active,#openGate:active{transform:scale(.94);filter:brightness(1.45)}
+#cards button.wait5{opacity:1;box-shadow:inset 0 0 0 2px #ffcb68;color:#ffda87}
+</style>''',1)
+    html=html.replace('function send(d,c,value){','''var pending5={},audio5,refreshTimer5;
+function tap5(){
+ try{if(navigator.vibrate&&navigator.vibrate(22))return}catch(e){}
+ try{
+  var a=audio5||(audio5=new (window.AudioContext||window.webkitAudioContext)());
+  if(a.state==='suspended')a.resume().catch(function(){});
+  var o=a.createOscillator(),gain=a.createGain(),t=a.currentTime;
+  o.frequency.value=980;gain.gain.setValueAtTime(.09,t);
+  gain.gain.exponentialRampToValueAtTime(.0001,t+.06);
+  o.connect(gain);gain.connect(a.destination);o.start(t);o.stop(t+.065)
+ }catch(e){}
+}
+function refresh5(){
+ clearTimeout(refreshTimer5);
+ if(document.hidden||asleep6)return;
+ if(current6){refreshTimer5=setTimeout(refresh5,180);return}
+ poll()
+}
+function finish5(id,p,error){
+ if(pending5[id]!==p)return;
+ clearTimeout(p.timer);delete pending5[id];delete lock[id];
+ if(error){render();msg('Chưa xác nhận lệnh. Kiểm tra thiết bị.');refresh5()}
+}
+function confirm5(){
+ (state.devices||[]).forEach(function(d){
+  if(!ready(d))return;
+  d.caps.forEach(function(c){
+   var id=chan(d,c),p=pending5[id];
+   if(p&&p.sent&&c.value===p.target)finish5(id,p,false)
+  })
+ })
+}
+function send(d,c,value){''')
+    html=html.replace('state=s;updateSolar();','state=s;confirm5();updateSolar();')
+    html=html.replace('function btn(v,label,cl,disabled){actions.push',"""function btn(v,label,cl,disabled){
+ if(pending5[id]){cl+=' wait5';label=pending5[id].target?'… Bật':'… Tắt'}
+ actions.push""")
+    html=html.replace("if(g){\n  lock[id]=Infinity", "tap5();if(g){\n  lock[id]=Infinity")
+    replace(" lock[id]=Date.now()+(c.type==='enum'","\n}", """ var p=null;
+ if(c.type==='bool'){
+  p=pending5[id]={target:value};lock[id]=Infinity;
+  p.timer=setTimeout(function(){finish5(id,p,true)},8000)
+ }else{
+  lock[id]=Date.now()+450;
+  setTimeout(function(){if(lock[id]<=Date.now()){delete lock[id];render()}},460)
+ }
+ render();
+ api('command',{platform:d.platform,deviceId:d.id,capability:c.id,value:value,gate:g}).then(function(){
+  if(p)p.sent=true;
+  refresh5();
+  if(p)[650,1600,3200,6000].forEach(function(ms){setTimeout(function(){if(pending5[id]===p)refresh5()},ms)})
+ },function(){if(p)finish5(id,p,true);else msg('Chưa xác nhận lệnh. Kiểm tra thiết bị trước khi thử lại.')})""")
+
     html=html.replace('layout();weather();forecast();if(demo)', 'layout();render();weather();forecast();if(demo)')
     if "'/lan/'+path" not in html or 'nvtNext' not in html or 'id=code ' in html:
         raise ValueError('Dashboard không tương thích')
@@ -430,3 +488,4 @@ if __name__=='__main__':
         install.run('systemctl','restart','nvt')
     else:
         sys.exit('install UUID | pair IP | pair-control IP | remove')
+
