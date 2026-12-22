@@ -121,3 +121,11 @@ Cài bằng lệnh install của lan.py như trên. Chạy `sudo python3 lan.py 
 Kiểm tra phiên lưu bằng `sudo python3 lan.py status`. Dùng `sudo python3 lan.py mq` để cập nhật riêng MQ. Khi phiên Gateway hết hạn, ghép lại bằng pair rồi cấu hình lại MQ. Mỗi lần pair thay thế phiên cũ. Cookie lưu trên TX3, không gửi cho trình duyệt.
 
 TX3 duy trì WebSocket qua Worker khi đã cấu hình, kể cả khi đóng iPad. Dashboard lấy dữ liệu từ TX3 mỗi 2 giây. Tổng charge_power được gửi qua MQTT nvt/solar khi tất cả CHG có số liệu trong 15 giây gần nhất. GTIL ngoại tuyến không chặn ghi lịch sử. Dịch vụ NVT lưu một mẫu mỗi phút. Có thể xem lịch sử 24 giờ từ trang gốc 8080. Cần Internet và phiên Worker còn hiệu lực.
+
+### v1.0.9 · Quản trị HTTPS
+
+Từ thư mục dự án trên TX3 chạy `sudo python3 admin.py install UUID` với UUID USB hiện dùng. Cần bản LAN đã cài, chứng chỉ Dashboard, systemd và thư mục /var/lib/private/nvt. Lần đầu tạo mật khẩu quản trị riêng 12–128 ký tự ASCII. Truy cập https://IP-TX3:8445/admin trên máy tính trong LAN, đối chiếu dấu vân tay SHA256 do lệnh cài đặt in ra trước khi nhập mật khẩu. /admin ở cổng 8080 chuyển hướng sang HTTPS. Không mở cổng này ra Internet. Dùng `sudo systemctl disable --now nvt-admin` để tắt riêng trang quản trị.
+
+Nút sao lưu tạo tệp .nvt bảo vệ bằng AES-GCM với mật khẩu riêng (PBKDF2-HMAC-SHA256). Lưu mật khẩu này ngoài máy chủ. Tệp gồm nguồn RTSP chứa thông tin đăng nhập, phiên Gateway, IP và quyền iPad cùng danh sách ID MQ. Không gồm hệ điều hành, Wi-Fi, mật khẩu quản trị, chứng chỉ, lịch sử Solar, bố cục trình duyệt hoặc token do Worker giữ. Khôi phục sau khi cài nền NVT và Dashboard LAN trên cùng mạng. Chỉ dùng bản sao tin cậy với địa chỉ RTSP IPv4 nội bộ. Phiên hết hạn cần ghép lại. Khôi phục thay thế dữ liệu và khởi động lại camera cùng NVT. Sao lưu trạng thái hiện tại trước khi thay đổi.
+
+Kiểm tra GitHub đọc nhánh main của tvnguyen2k7/NVT-Home-Server. Nút cập nhật áp dụng riêng lan.py vào /opt/nvt khi phiên bản tăng, khóa theo commit đã kiểm tra và thử hoàn nguyên nếu dịch vụ hoặc kiểm tra HTTP lỗi. Chỉ dùng cho bản tương thích độc lập. Thư mục git, dịch vụ quản trị, thư viện, hệ điều hành và các unit không đổi. Khi bản mới yêu cầu thay đổi các thành phần đó cần cài qua SSH. Sau khi cập nhật hãy tải lại Dashboard.
