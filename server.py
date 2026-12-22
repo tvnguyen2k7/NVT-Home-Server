@@ -19,7 +19,7 @@ section{padding:22px;background:#152d40;margin:16px 0;border-radius:18px}
 b,a{color:#70e5ce}strong{font-size:36px}button,a{display:inline-block;padding:12px;margin:4px;border:0;border-radius:12px;background:#234761;font:inherit;color:white}
 button{background:#70e5ce;color:#092336}video,#jpg{width:100%;max-height:55vh;object-fit:contain}small{color:#a5bfd2}
 </style>
-<small>TX3 MINI &nbsp; / &nbsp; v0.2.2</small><h1>NVT Home Server</h1>
+<small>TX3 MINI &nbsp; / &nbsp; v0.2.3</small><h1>NVT Home Server</h1>
 <b id="status">Đang kết nối…</b>
 <section><small>CÔNG SUẤT SOLAR</small><p><strong id="watts">—</strong></p>
 <span id="age"></span> · <a href="/api/history">Lịch sử 24 giờ</a></section>
@@ -55,7 +55,7 @@ function nextFrame(){
   el('hint').textContent=Date.now()-start>650?'Mạng chậm':'';
   refresh=setTimeout(nextFrame,Math.max(0,115-(Date.now()-start)))
  };
- watch=setTimeout(failed,1200);
+ watch=setTimeout(failed,2500);
  image.src='/camera.jpg?t='+start
 }
 document.addEventListener('visibilitychange',function(){cancelFrame();nextFrame()});
@@ -158,31 +158,42 @@ class Preview:
         self.encoded = 0
         self.times = []
         self.skipped = 0
-        self.fallback = False
+        from collections import deque
+        self.decoded_times = deque(maxlen=300)
 
     def stats(self):
         with self.cv:
             now = time.monotonic()
-            return dict(fps_5s=sum(now-t < 5 for t in self.times)/5, active=self.running, encoded=self.encoded, retries=self.retries,
-                        skipped=self.skipped, fallback=self.fallback,
+            recent = [t for t in self.times if now-t < 5]
+            gaps = [b-a for a,b in zip(recent, recent[1:])]
+            if recent:
+                gaps.append(now-recent[-1])
+            return dict(decoded_fps_5s=sum(now-t < 5 for t in self.decoded_times.copy())/5,
+                        max_gap_ms=round(1000*max(gaps)) if gaps else None,
+                        fps_5s=sum(now-t < 5 for t in self.times)/5, active=self.running, encoded=self.encoded, retries=self.retries,
+                        skipped=self.skipped, mode="classic",
                         jpeg_age_ms=round(1000*(time.monotonic()-self.latest[0])) if self.latest else None,
                         drift_ms=self.delay if self.running else None)
 
-    def decoded(self):
+    def frames(self):
         import av
+        from fractions import Fraction
         av.logging.set_level(av.logging.PANIC)
         cfg = json.loads((Path(os.environ['CREDENTIALS_DIRECTORY'])/'camera').read_text())
         url = cfg['paths']['c1c']['source']
-        opts = {'rtsp_transport':'tcp', 'analyzeduration':'500000'}
-        if not self.fallback:
-            opts.update(allowed_media_types='video', analyzeduration='100000',
-                        probesize='131072', fpsprobesize='2')
-        with av.open(url, options=opts, timeout=(6, 3)) as video:
-            codec = video.streams.video[0].codec_context
-            codec.thread_count = 3
-            codec.thread_type = 'FRAME'
+        with av.open(url, options={'rtsp_transport':'tcp', 'analyzeduration':'500000'},
+                     timeout=(6, 3)) as video:
+            video.streams.video[0].thread_count = 2
+            encoder = av.CodecContext.create('mjpeg', 'w')
+            encoder.width, encoder.height = 768, 432
+            encoder.pix_fmt = 'yuvj420p'
+            encoder.time_base = Fraction(1, 8)
+            encoder.qmin, encoder.qmax = 4, 5
+            encoder.thread_count = 1
             baseline = previous = None
             self.delay = None
+            due = 0
+            seq = 0
             for frame in video.decode(video=0):
                 now = time.monotonic()
                 if now >= self.until:
@@ -195,70 +206,21 @@ class Preview:
                     previous = pts
                     baseline = min(baseline, offset)
                     self.delay = round(1000*(offset - baseline))
-                yield frame
-
-    def frames(self):
-        import av
-        from fractions import Fraction
-        encoder = av.CodecContext.create('mjpeg', 'w')
-        encoder.width, encoder.height = 768, 432
-        encoder.pix_fmt = 'yuvj420p'
-        encoder.time_base = Fraction(1, 8)
-        encoder.qmin, encoder.qmax = 4, 5
-        encoder.thread_count = 1
-        # One replaceable slot, so scaling and JPEG never block RTSP reads.
-        cv = threading.Condition()
-        slot = None
-        done = stop = False
-        errors = []
-
-        def read():
-            nonlocal slot, done
-            try:
-                for frame in self.decoded():
-                    with cv:
-                        if stop:
-                            break
-                        if slot is not None:
-                            self.skipped += 1
-                        slot = frame
-                        cv.notify()
-            except Exception as exc:
-                errors.append(exc)
-            finally:
-                with cv:
-                    done = True
-                    cv.notify()
-
-        reader = threading.Thread(target=read, daemon=True)
-        reader.start()
-        due = seq = 0
-        try:
-            while True:
-                with cv:
-                    cv.wait_for(lambda: done or slot is not None)
-                    if done and slot is None:
-                        break
-                    while not done and due > time.monotonic():
-                        cv.wait(max(0, due - time.monotonic()))
-                    frame, slot = slot, None
-                due = time.monotonic() + .125
+                self.decoded_times.append(now)
+                if now < due:
+                    self.skipped += 1
+                    continue
+                due = due + .125 if now - due < .06 else now + .125
                 scaled = frame.reformat(width=768, height=432, format='yuvj420p', interpolation='FAST_BILINEAR')
                 scaled.time_base = Fraction(1, 8)
                 scaled.pts = seq
                 seq += 1
                 for packet in encoder.encode(scaled):
                     yield bytes(packet)
-            if errors:
-                raise errors[0]
-        finally:
-            with cv:
-                stop = True
-            reader.join()
 
     def snapshot(self):
         with self.cv:
-            self.until = time.monotonic() + 15
+            self.until = time.monotonic() + 5
             if not self.running:
                 threading.Thread(target=self.produce, daemon=True).start()
                 self.running = True
@@ -273,7 +235,6 @@ class Preview:
                     self.latest = None
                     self.running = False
                     return
-            before = self.encoded
             try:
                 for data in self.frames():
                     with self.cv:
@@ -285,8 +246,6 @@ class Preview:
                 print('MJPEG:', type(exc).__name__, flush=True)
             if time.monotonic() < self.until:
                 self.retries += 1
-                if self.encoded == before:
-                    self.fallback = True
                 time.sleep(.5)
 
     def stream(self):
@@ -296,7 +255,7 @@ class Preview:
         try:
             while time.monotonic() < min(deadline, idle):
                 with self.cv:
-                    self.until = time.monotonic() + 15
+                    self.until = time.monotonic() + 5
                     if not self.running:
                         threading.Thread(target=self.produce, daemon=True).start()
                         self.running = True
