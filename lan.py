@@ -1,0 +1,240 @@
+"""Optional LAN dashboard sharing the existing NVT HTTP listener."""
+import asyncio
+import base64
+import getpass
+import hmac
+import io
+import json
+import os
+from pathlib import Path
+import re
+import sys
+import time
+from aiohttp import web, ClientSession, ClientTimeout, DummyCookieJar, WSMsgType
+from dashboard import CLOUD
+
+ROOT=Path('/opt/nvt')
+SESSION=Path('/var/lib/nvt/lan-session.json')
+
+
+def page(html):
+    def replace(start,end,value):
+        nonlocal html
+        a=html.index(start)
+        html=html[:a]+value+html[html.index(end,a):]
+    replace('function pair(){','function sample(){',"""function pair(){
+ disconnectMQ();nvtLocal=true;paired=false;state={};lastOK=0;render();
+ $('badge').hidden=false;$('badge').textContent='TX3 · Chưa ghép Gateway';
+ $('badge').onclick=function(){location.reload()}
+}
+""")
+    replace('function setupSolar(){','var nvtLocal=',"""function setupSolar(){msg('Cấu hình MQ trên Dashboard HTTPS từ máy tính')}
+""")
+    html=html.replace("new WebSocket('wss://'+location.host+'/solar')","new WebSocket('ws://'+location.host+'/lan/solar')")
+    html=html.replace(",'/'+path);if(job)",",'/lan/'+path);if(job)")
+    html=html.replace("if(nvtLocal)return pair()", "if(nvtLocal)return location.reload()")
+    html=html.replace("function send(d,c,value){","function send(d,c,value){if(!state.lanControl)return msg('Điều khiển đang tắt trên HTTP');")
+    html=html.replace("b.disabled=!!test||demo||!a", "b.disabled=!state.lanControl||!!test||demo||!a")
+    html=html.replace("b.textContent=test||demo?", "b.textContent=!state.lanControl?'Chỉ xem':test||demo?")
+    html=html.replace('v1.0.1 · Camera','v1.0.2 · Camera')
+    html=html.replace('layout();weather();forecast();if(demo)', 'layout();render();weather();forecast();if(demo)')
+    if "'/lan/'+path" not in html or 'nvtNext' not in html or 'id=code ' in html:
+        raise ValueError('Dashboard không tương thích')
+    html=html.replace("'● Mất kết nối'", "(nvtLocal?'TX3 · Chưa ghép Gateway':'● Mất kết nối')")
+    return html
+
+
+def session():
+    try:
+        return json.loads(SESSION.read_text())
+    except FileNotFoundError:
+        return {}
+
+
+def headers(cookie):
+    return {'Origin':CLOUD,'Referer':CLOUD+'/', 'Cookie':cookie,'X-MQ':'1',
+            'Content-Type':'text/plain;charset=UTF-8','User-Agent':'NVT-Home-Server/1.0.1'}
+
+
+async def pair(ipad,control):
+    import ipaddress
+    ip=ipaddress.IPv4Address(ipad)
+    if not ip.is_private or ip.is_loopback:
+        sys.exit('Cần IP Wi-Fi của iPad')
+    code=re.sub(r'^Bearer\s+','',getpass.getpass('Gateway Token (ẩn): ').strip(),flags=re.I)
+    if len(code)<32:
+        sys.exit('Token quá ngắn')
+    async with ClientSession(timeout=ClientTimeout(total=25),cookie_jar=DummyCookieJar()) as client:
+        async with client.post(CLOUD+'/pair',headers=headers(''),data=json.dumps({'code':code}),allow_redirects=False) as r:
+            if r.status!=200 or not r.cookies:
+                sys.exit('Ghép thất bại HTTP '+str(r.status))
+            cookie='; '.join(k+'='+v.coded_value for k,v in r.cookies.items())
+        async with client.get(CLOUD+'/state',headers=headers(cookie),allow_redirects=False) as r:
+            if r.status!=200 or not isinstance((await r.json(content_type=None)).get('devices'),list):
+                sys.exit('Không xác nhận được phiên Gateway')
+    import tempfile
+    with tempfile.NamedTemporaryFile(mode='w',dir=SESSION.parent,delete=False) as f:
+        json.dump(dict(ip=str(ip),cookie=cookie,control=control),f)
+        st=SESSION.parent.stat()
+        os.fchown(f.fileno(),st.st_uid,st.st_gid)
+    os.replace(f.name,SESSION)
+    print('Đã ghép. Tải lại /dashboard trên iPad.')
+
+
+def application(nvt,ip,html):
+    app=web.Application(client_max_size=2**20)
+    origin='http://'+ip+':8080'
+    common={'Cache-Control':'no-store','X-Frame-Options':'DENY','Referrer-Policy':'no-referrer'}
+    async def startup(app):
+        nonlocal client
+        async with ClientSession(timeout=ClientTimeout(total=25),cookie_jar=DummyCookieJar()) as client:
+            yield
+    client=None
+    app.cleanup_ctx.append(startup)
+
+    async def handle(req):
+        auth=req.headers.get('Authorization','')
+        path=req.path
+        if path.startswith('/lan/') or path.startswith('/dashboard'):
+            if req.headers.get('Host')!=origin[7:] or req.headers.get('Origin',origin)!=origin:
+                raise web.HTTPForbidden()
+        if not hmac.compare_digest(auth.encode(),nvt.token):
+            raise web.HTTPUnauthorized(headers={'WWW-Authenticate':'Basic realm="NVT"'})
+        if path in ('/dashboard','/dashboard/'):
+            return web.Response(text=html,content_type='text/html',headers=common)
+        if path.startswith('/lan/'):
+            cfg=session()
+            if req.remote!=cfg.get('ip') or not cfg.get('cookie'):
+                return web.json_response({},status=401,headers=common)
+            route=path[4:]
+            h=headers(cfg['cookie'])
+            if route=='/solar' and req.method=='GET':
+                if req.headers.get('Origin')!=origin:
+                    raise web.HTTPForbidden()
+                async with client.ws_connect(CLOUD.replace('https:', 'wss:')+route,headers=h,heartbeat=25) as remote:
+                    ws=web.WebSocketResponse(heartbeat=25)
+                    await ws.prepare(req)
+                    async def drain():
+                        async for message in ws:
+                            if message.type==WSMsgType.ERROR:
+                                break
+                        await remote.close()
+                    task=asyncio.create_task(drain())
+                    try:
+                        async for msg in remote:
+                            if ws.closed or session()!=cfg:
+                                break
+                            if msg.type==WSMsgType.TEXT:
+                                await ws.send_str(msg.data)
+                    finally:
+                        task.cancel()
+                        await asyncio.gather(task,return_exceptions=True)
+                        await ws.close()
+                    return ws
+            if req.headers.get('X-MQ')!='1':
+                raise web.HTTPForbidden()
+            if req.method=='GET' and route=='/state':
+                async with client.get(CLOUD+route,headers=h,allow_redirects=False) as r:
+                    if r.status!=200:
+                        return web.json_response({},status=r.status,headers=common)
+                    data=await r.json(content_type=None)
+                    data['lanControl']=cfg.get('control',False)
+                    return web.json_response(data,headers=common)
+            if req.method!='POST' or req.headers.get('Origin')!=origin:
+                raise web.HTTPForbidden()
+            if route=='/logout':
+                SESSION.unlink(missing_ok=True)
+                return web.json_response({})
+            if route not in ('/prefs','/sync','/command'):
+                raise web.HTTPForbidden()
+            data=await req.read()
+            if not cfg.get('control') and (route=='/command' or (route=='/prefs' and json.loads(data).get('action')!='read')):
+                raise web.HTTPForbidden()
+            async with client.post(CLOUD+route,headers=h,data=data,allow_redirects=False) as r:
+                return web.Response(body=await r.read(),status=r.status,content_type='application/json',headers=common)
+        if req.content_length and req.content_length>4096:
+            raise web.HTTPRequestEntityTooLarge(max_size=4096,actual_size=req.content_length)
+        data=await req.read()
+        env={'PATH_INFO':path,'REQUEST_METHOD':req.method,'HTTP_AUTHORIZATION':auth,
+             'CONTENT_LENGTH':str(len(data)),'wsgi.input':io.BytesIO(data)}
+        result={}
+        def start(status,headers):
+            result.update(status=int(status[:3]),headers=headers)
+        body=await asyncio.to_thread(nvt.app,env,start)
+        if isinstance(body,list):
+            return web.Response(body=b''.join(body),**result)
+        response=web.StreamResponse(**result)
+        try:
+            await response.prepare(req)
+            while True:
+                chunk=await asyncio.to_thread(next,body,None)
+                if chunk is None:
+                    break
+                await response.write(chunk)
+        finally:
+            body.close()
+        return response
+    app.router.add_route('*','/{path:.*}',handle)
+    return app
+
+
+def install_lan(uuid):
+    import install
+    install.check(uuid)
+    if not (ROOT/'dashboard.py').is_file():
+        sys.exit('Cần cài Dashboard HTTPS trước')
+    page((ROOT/'dashboard.html').read_text())
+    unit=Path('/etc/systemd/system/nvt.service.d')
+    unit.mkdir(exist_ok=True)
+    override=unit/'90-lan.conf'
+    dest=ROOT/'lan.py'
+    old={p:p.read_bytes() if p.exists() else None for p in [override,dest]}
+    try:
+        install.write(dest,Path(__file__).read_bytes(),0o644)
+        install.write(override,'[Service]\nExecStart=\nExecStart=/usr/bin/python3 /opt/nvt/lan.py serve\n',0o644)
+        install.run('systemctl','daemon-reload')
+        install.run('systemctl','restart','nvt')
+        time.sleep(4)
+        install.run('systemctl','is-active','nvt')
+        ip=json.loads((ROOT/'nvt.json').read_text())['ip']
+        import http.client
+        conn=http.client.HTTPConnection(ip,8080,timeout=5)
+        conn.request('GET','/dashboard')
+        if conn.getresponse().status!=401:
+            raise RuntimeError('Dashboard chưa sẵn sàng')
+        print('http://'+ip+':8080/dashboard')
+    except BaseException:
+        for p,content in old.items():
+            if content is None:
+                p.unlink(missing_ok=True)
+            else:
+                install.write(p,content,0o644)
+        install.run('systemctl','daemon-reload')
+        install.run('systemctl','restart','nvt')
+        raise
+
+
+if __name__=='__main__':
+    import uuid
+    if sys.argv[1:]==['serve']:
+        import server
+        cfg=json.loads((Path(os.environ['CREDENTIALS_DIRECTORY'])/'config').read_text())
+        server.token=b'Basic '+base64.b64encode(('admin:'+cfg['password']).encode())
+        server.init()
+        server.client=server.mqtt_start()
+        html=page((ROOT/'dashboard.html').read_text())
+        web.run_app(application(server,cfg['ip'],html),host=cfg['ip'],port=8080,access_log=None)
+    elif os.geteuid():
+        sys.exit('Cần sudo')
+    elif len(sys.argv)==3 and sys.argv[1]=='install':
+        install_lan(str(uuid.UUID(sys.argv[2])))
+    elif len(sys.argv)==3 and sys.argv[1] in ('pair','pair-control'):
+        asyncio.run(pair(sys.argv[2],sys.argv[1]=='pair-control'))
+    elif sys.argv[1:]==['remove']:
+        import install
+        Path('/etc/systemd/system/nvt.service.d/90-lan.conf').unlink(missing_ok=True)
+        SESSION.unlink(missing_ok=True)
+        install.run('systemctl','daemon-reload')
+        install.run('systemctl','restart','nvt')
+    else:
+        sys.exit('install UUID | pair IP | pair-control IP | remove')
