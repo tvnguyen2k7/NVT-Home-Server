@@ -80,6 +80,23 @@ class Tests(unittest.TestCase):
             self.assertTrue(camera.slots.acquire(False))
             self.assertTrue(camera.slots.acquire(False))
 
+    def test_latest_jpeg(self):
+        from unittest.mock import patch
+        camera = s.Preview()
+        camera.running = True
+        env = dict(PATH_INFO='/camera.jpg', REQUEST_METHOD='GET')
+        results = []
+        def start(status, headers):
+            results.append(status[:3])
+        with patch.object(s, 'preview', camera), patch.object(s, 'token', b'Basic test', create=True):
+            s.app(env, start)
+            env['HTTP_AUTHORIZATION'] = 'Basic test'
+            camera.latest = (s.time.monotonic()-3, b'old')
+            self.assertNotIn(b'old', s.app(env, start))
+            camera.latest = (s.time.monotonic(), b'new')
+            self.assertEqual(s.app(env, start), [b'new'])
+            self.assertEqual(results, ['401', '503', '200'])
+
     def test_ring(self):
         self.assertTrue(s.ingest('nvt/doorbell', b'1', 100))
         self.assertFalse(s.ingest('nvt/doorbell', b'1', 101))
@@ -88,4 +105,3 @@ class Tests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
-
