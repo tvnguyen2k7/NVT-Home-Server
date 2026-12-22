@@ -57,7 +57,7 @@ def page(html):
     html=html.replace("function send(d,c,value){","function send(d,c,value){if(!state.lanControl)return msg('Điều khiển đang tắt trên HTTP');")
     html=html.replace("b.disabled=!!test||demo||!a", "b.disabled=!state.lanControl||!!test||demo||!a")
     html=html.replace("b.textContent=test||demo?", "b.textContent=!state.lanControl?'Chỉ xem':test||demo?")
-    html=html.replace('v1.0.1 · Camera','v1.0.9 · Camera')
+    html=html.replace('v1.0.1 · Camera','v1.1.0 · Camera')
     html=html.replace('</style>','''
 #cards button[data-a],#openGate{touch-action:manipulation}
 #cards button[data-a]:active,#openGate:active{transform:scale(.94);filter:brightness(1.45)}
@@ -509,7 +509,7 @@ function show(s){
  card('Watchdog · NVT',s.watchdog?'Đã cấu hình':'Chưa bật','Giới hạn 60 giây',!s.watchdog)
  el('events').textContent=s.events.length?'':'Chưa có sự cố từ lúc khởi động dịch vụ'
  s.events.forEach(function(e){var row=document.createElement('div');row.textContent=new Date(e[0]*1000).toLocaleString()+' · '+e[1]+(e[2]?' · Đã phục hồi':' · Gián đoạn');el('events').appendChild(row)})
- el('stamp').textContent='v1.0.9 · Cập nhật lúc '+new Date().toLocaleTimeString();el('err').textContent=''
+ el('stamp').textContent='v1.1.0 · Cập nhật lúc '+new Date().toLocaleTimeString();el('err').textContent=''
 }
 var busy=false;
 function read(){
