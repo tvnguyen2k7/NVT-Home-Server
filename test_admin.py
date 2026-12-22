@@ -117,3 +117,19 @@ class AdminTests(unittest.IsolatedAsyncioTestCase):
                 r=await self.post('configure',gateway='test',mq='test',ids='CHG2',control=True,ipad='192.168.1.8')
                 self.assertEqual(r.status,400)
                 self.assertEqual(a.obj(a.SESSION),saved)
+
+    async def test_device_permissions(self):
+        a=self.a
+        s=a.obj(a.SESSION)
+        ip='192.168.1.10'
+        for bad in (s['ip'],'192.168.1.2','127.0.0.1','8.8.8.8','192.168.1.10/24'):
+            self.assertEqual((await self.post('access',address=bad,role='control')).status,400)
+        self.assertEqual((await self.post('access',address=ip,role='view')).status,200)
+        self.assertEqual(a.obj(a.SESSION),dict(s,clients={ip:'view'}))
+        self.assertEqual((await self.post('access',address=ip,role='control')).status,400)
+        r=await self.post('access',address=ip,role='control',previous='view')
+        self.assertEqual((await r.json())['clients'][ip],'control')
+        a.validate(a.snapshot())
+        r=await self.post('access',address=ip,role='remove',previous='control')
+        self.assertEqual((await r.json())['clients'],{})
+        self.assertEqual(a.obj(a.SESSION)['cookie'],s['cookie'])
