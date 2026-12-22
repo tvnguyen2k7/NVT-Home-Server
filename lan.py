@@ -1,4 +1,5 @@
 """Optional LAN dashboard sharing the existing NVT HTTP listener."""
+import mq_house
 import asyncio
 import base64
 import hmac
@@ -35,7 +36,7 @@ def page(html):
     html=html.replace("function send(d,c,value){","function send(d,c,value){if(!state.lanControl)return msg('Điều khiển đang tắt trên HTTP');")
     html=html.replace("b.disabled=!!test||demo||!a", "b.disabled=!state.lanControl||!!test||demo||!a")
     html=html.replace("b.textContent=test||demo?", "b.textContent=!state.lanControl?'Chỉ xem':test||demo?")
-    html=html.replace('v1.0.1 · Camera','v1.0.2 · Camera')
+    html=html.replace('v1.0.1 · Camera','v1.0.3 · Camera')
     html=html.replace('layout();weather();forecast();if(demo)', 'layout();render();weather();forecast();if(demo)')
     if "'/lan/'+path" not in html or 'nvtNext' not in html or 'id=code ' in html:
         raise ValueError('Dashboard không tương thích')
@@ -132,6 +133,8 @@ def application(nvt,ip,html):
                 raise web.HTTPForbidden()
         if not hmac.compare_digest(auth.encode(),nvt.token):
             raise web.HTTPUnauthorized(headers={'WWW-Authenticate':'Basic realm="NVT"'})
+        if path in mq_house.IMAGES and req.method in ('GET','HEAD'):
+            return mq_house.image_response(ROOT,path)
         if path in ('/dashboard','/dashboard/'):
             return web.Response(text=html,content_type='text/html',headers=common)
         if path.startswith('/lan/'):
@@ -216,6 +219,7 @@ def install_lan(uuid):
     if not (ROOT/'dashboard.py').is_file():
         sys.exit('Cần cài Dashboard HTTPS trước')
     page((ROOT/'dashboard.html').read_text())
+    mq_house.install_images(ROOT,CLOUD,install.write)
     unit=Path('/etc/systemd/system/nvt.service.d')
     unit.mkdir(exist_ok=True)
     override=unit/'90-lan.conf'
