@@ -109,9 +109,23 @@ class Tests(unittest.TestCase):
             self.assertEqual(data['jpeg_age_ms'], 200)
             self.assertEqual(data['decoded_fps_5s'], .6)
             self.assertEqual(data['max_gap_ms'], 1000)
-            self.assertEqual(data['mode'], 'classic')
+            self.assertEqual(data['mode'], 'idle')
             self.assertNotIn('private', json.dumps(data))
             self.assertFalse(camera.running)
+
+    def test_preview_sources(self):
+        from unittest.mock import patch
+        url = 'rtsp://user:dummy@localhost:554/main?test=1'
+        cfg = json.dumps({'paths':{'c1c':{'source':url}}})
+        with patch('builtins.print'), patch.dict(s.os.environ, CREDENTIALS_DIRECTORY='/unused'), patch.object(Path,'read_text',return_value=cfg):
+            for index in range(3):
+                camera = s.Preview()
+                camera.until = s.time.monotonic()+5
+                with patch.object(camera,'read_source', side_effect=[OSError]*index+[[b'image']]) as read:
+                    self.assertEqual(list(camera.frames()), [b'image'])
+                    self.assertEqual(read.call_args.args[0], [
+                        'rtsp://user:dummy@localhost:554/Streaming/Channels/102',
+                        'rtsp://user:dummy@localhost:554/h264/ch1/sub/av_stream',url][index])
 
     def test_ring(self):
         self.assertTrue(s.ingest('nvt/doorbell', b'1', 100))
