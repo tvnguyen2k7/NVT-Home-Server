@@ -22,9 +22,10 @@ def page(html):
         nonlocal html
         a=html.index(start)
         html=html[:a]+value+html[html.index(end,a):]
-    replace('function pair(){','function sample(){',"""function pair(){
+    replace('function pair(){','function sample(){',"""var reason12='TX3 · Chưa ghép Gateway';
+function pair(){
  disconnectMQ();nvtLocal=true;paired=false;state={};lastOK=0;render();
- $('badge').hidden=false;$('badge').textContent='TX3 · Chưa ghép Gateway';
+ $('badge').hidden=false;$('badge').textContent=reason12;
  $('badge').onclick=function(){location.reload()}
 }
 """)
@@ -57,7 +58,7 @@ def page(html):
     html=html.replace("function send(d,c,value){","function send(d,c,value){if(!state.lanControl)return msg('Điều khiển đang tắt trên HTTP');")
     html=html.replace("b.disabled=!!test||demo||!a", "b.disabled=!state.lanControl||!!test||demo||!a")
     html=html.replace("b.textContent=test||demo?", "b.textContent=!state.lanControl?'Chỉ xem':test||demo?")
-    html=html.replace('v1.0.1 · Camera','v1.1.1 · Camera')
+    html=html.replace('v1.0.1 · Camera','v1.1.2 · Camera')
     html=html.replace('</style>','''
 #cards button[data-a],#openGate{touch-action:manipulation}
 #cards button[data-a]:active,#openGate:active{transform:scale(.94);filter:brightness(1.45)}
@@ -131,7 +132,20 @@ window.addEventListener('focus',externalState6);
     html=html.replace('layout();weather();forecast();if(demo)', 'layout();render();weather();forecast();if(demo)')
     if "'/lan/'+path" not in html or 'nvtNext' not in html or 'id=code ' in html:
         raise ValueError('Dashboard không tương thích')
-    html=html.replace("'● Mất kết nối'", "(nvtLocal?'TX3 · Chưa ghép Gateway':'● Mất kết nối')")
+    html=html.replace("'● Mất kết nối'", "(nvtLocal?reason12:'● Mất kết nối')")
+    html=html.replace("if(x.status===401){paired=false;", """if(x.status===401){
+ var denied={};try{denied=JSON.parse(x.responseText)}catch(ignore){}
+ reason12=denied.error==='ip'?'IP '+denied.ip+' chưa được cấp quyền':denied.error==='unpaired'?'TX3 · Chưa ghép Gateway':'Phiên Gateway hết hạn · Kiểm tra Admin';
+ paired=false;""")
+    html=html.replace("function btn(v,label,cl,disabled){","function btn(v,label,cl,disabled){if(!demo&&!state.lanControl)disabled=true;")
+    html=html.replace("Điều khiển đang tắt trên HTTP","Thiết bị này chỉ được xem")
+    html=html.replace("$('badge').hidden=!demo&&!!lastOK;", "$('badge').hidden=!demo&&!!lastOK&&!!state.lanControl;")
+    html=html.replace("reason12:'● Mất kết nối'):''", "reason12:'● Mất kết nối'):(!state.lanControl?'Chỉ xem':'')")
+    html=html.replace("$('logout').onclick=function(){api('logout',{}).then(function(){location.reload()})};", "$('logout').hidden=true;$('sync').disabled=!state.lanControl;")
+    html=html.replace("function prefsCall7(action){","function prefsCall7(action){if(!demo&&!state.lanControl&&action!=='read')return Promise.reject('readonly');")
+    html=html.replace("Cấu hình trên TX3 bằng SSH · sudo python3 lan.py mq","Mở Admin → Gateway và MQ Solar")
+    if "denied.error==='ip'" not in html or "api('logout'" in html:
+        raise ValueError('Dashboard không tương thích với phân quyền')
     return html
 
 
@@ -196,7 +210,9 @@ async def pair(ipad,control):
         async with client.get(CLOUD+'/state',headers=headers(cookie),allow_redirects=False) as r:
             if r.status!=200 or not isinstance((await r.json(content_type=None)).get('devices'),list):
                 sys.exit('Không xác nhận được phiên Gateway')
-    save_session(dict(ip=str(ip),cookie=cookie,control=control))
+    clients=dict(session().get('clients',{}))
+    clients.pop(str(ip),None)
+    save_session(dict(ip=str(ip),cookie=cookie,control=control,clients=clients))
     print('Đã ghép. Tải lại /dashboard trên iPad.')
 
 
@@ -249,6 +265,19 @@ async def setup_mq():
         print('Đã lưu cấu hình MQ cho',len(ids),'thiết bị. Tải lại Dashboard.')
 
 
+def access(cfg,ip):
+    if not ip or not cfg.get('cookie'):
+        return None
+    if ip==cfg.get('ip'):
+        return cfg.get('control') is True
+    role=cfg.get('clients',{}).get(ip)
+    return role=='control' if role in ('view','control') else None
+
+
+def solar_cfg(cfg):
+    return {k:cfg[k] for k in ('cookie','ids') if k in cfg}
+
+
 class Solar:
     def __init__(self):
         self.reset({})
@@ -298,7 +327,7 @@ class Solar:
         delay=1
         while True:
             try:
-                cfg=session()
+                cfg=solar_cfg(session())
                 if cfg!=self.cfg:
                     self.reset(cfg)
                     delay=1
@@ -310,7 +339,7 @@ class Solar:
                     self.note='MQ · Chờ bản tin'
                     while True:
                         msg=await asyncio.wait_for(ws.receive(),25)
-                        if cfg!=session() or msg.type!=WSMsgType.TEXT:
+                        if cfg!=solar_cfg(session()) or msg.type!=WSMsgType.TEXT:
                             break
                         data=json.loads(msg.data)
                         self.accept(data,nvt,time.monotonic())
@@ -322,7 +351,7 @@ class Solar:
             for _ in range(delay):
                 await asyncio.sleep(1)
                 try:
-                    changed=self.cfg!=session()
+                    changed=self.cfg!=solar_cfg(session())
                 except (OSError,ValueError):
                     break
                 if changed:
@@ -609,7 +638,7 @@ function show(s){
  events.textContent=s.journal.length?'':'Chưa có sự kiện';
  s.journal.forEach(function(e){var row=document.createElement('div');row.textContent=new Date(e[0]*1000).toLocaleString()+' · '+e[1]+(e[1]==='Khởi động dịch vụ NVT'?'':e[2]?' · Đã phục hồi':' · Gián đoạn');events.appendChild(row)})
  events.scrollTop=pos;
- el('stamp').textContent='v1.1.1 · Cập nhật lúc '+new Date().toLocaleTimeString();el('err').textContent=''
+ el('stamp').textContent='v1.1.2 · Cập nhật lúc '+new Date().toLocaleTimeString();el('err').textContent=''
 }
 var busy=false;
 function read(){
@@ -678,14 +707,16 @@ def application(nvt,ip,html):
             return web.Response(text=html,content_type='text/html',headers=common)
         if path.startswith('/lan/'):
             cfg=session()
-            if req.remote!=cfg.get('ip') or not cfg.get('cookie'):
-                return web.json_response({},status=401,headers=common)
+            permission=access(cfg,req.remote)
+            if permission is None:
+                return web.json_response(dict(error='ip' if cfg.get('cookie') else 'unpaired',
+                                               ip=req.remote),status=401,headers=common)
             route=path[4:]
             h=headers(cfg['cookie'])
             if req.headers.get('X-MQ')!='1':
                 raise web.HTTPForbidden()
             if req.method=='GET' and route=='/solar':
-                if cfg!=solar.cfg:
+                if solar_cfg(cfg)!=solar.cfg:
                     return web.json_response(dict(rows=[],note='Đang đổi phiên MQ'),headers=common)
                 return web.json_response(solar.snapshot(time.monotonic()),headers=common)
             if req.method=='GET' and route=='/state':
@@ -698,7 +729,13 @@ def application(nvt,ip,html):
                         data=await r.json(content_type=None)
                         monitor.track('Gateway',True)
                         gateway[:]=[time.monotonic(),"HTTP 200"]
-                        data['lanControl']=cfg.get('control',False)
+                        latest=session()
+                        permission=access(latest,req.remote)
+                        if permission is None:
+                            return web.json_response(dict(error='ip',ip=req.remote),status=401,headers=common)
+                        if latest.get('cookie')!=cfg.get('cookie'):
+                            return web.json_response({},status=409,headers=common)
+                        data['lanControl']=permission
                         return web.json_response(data,headers=common)
                 except (asyncio.TimeoutError,OSError,ValueError,ClientError):
                     monitor.track('Gateway',False)
@@ -706,16 +743,26 @@ def application(nvt,ip,html):
                     return web.json_response({},status=502,headers=common)
             if req.method!='POST' or req.headers.get('Origin')!=origin:
                 raise web.HTTPForbidden()
-            if route=='/logout':
-                SESSION.unlink(missing_ok=True)
-                return web.json_response({})
             if route not in ('/prefs','/sync','/command'):
                 raise web.HTTPForbidden()
             data=await req.read()
-            if not cfg.get('control') and (route=='/command' or (route=='/prefs' and json.loads(data).get('action')!='read')):
+            if not permission:
+                if route!='/prefs':
+                    raise web.HTTPForbidden()
+                try:
+                    if json.loads(data)!={'action':'read'}:
+                        raise web.HTTPForbidden()
+                except (ValueError,RecursionError):
+                    raise web.HTTPForbidden()
+                data=b'{"action":"read"}'
+            if session()!=cfg:
                 raise web.HTTPForbidden()
             async with client.post(CLOUD+route,headers=h,data=data,allow_redirects=False) as r:
                 return web.Response(body=await r.read(),status=r.status,content_type='application/json',headers=common)
+        if req.method=='POST' and path in ('/api/solar','/api/doorbell'):
+            role=access(session(),req.remote)
+            if role is False or (role is None and req.remote!=ip):
+                raise web.HTTPForbidden()
         if req.content_length and req.content_length>4096:
             raise web.HTTPRequestEntityTooLarge(max_size=4096,actual_size=req.content_length)
         data=await req.read()
