@@ -3,7 +3,7 @@ import asyncio, base64, hashlib, hmac, ipaddress, json, os, re, secrets
 import ssl, subprocess, sys, tempfile, time, uuid
 from pathlib import Path
 from urllib.parse import urlsplit
-from aiohttp import web, ClientSession, ClientTimeout
+from aiohttp import web, ClientSession, ClientTimeout, DummyCookieJar
 
 ROOT=Path('/opt/nvt')
 STATE=Path('/var/lib/private/nvt')
@@ -80,8 +80,135 @@ def private(ip):
     return any(ipaddress.IPv4Address(ip) in ipaddress.ip_network(net)
                for net in ('10.0.0.0/8','172.16.0.0/12','192.168.0.0/16'))
 
+ARCHIVE=ROOT/'archive'
+WORKER='https://mq-dashboard-ipad.tvnguyen2k7.workers.dev'
+CAMERAS=('c1c','cam2','cam3','cam4')
+
+def cameras():
+    return {k:v['source'] for k,v in obj(CAM)['paths'].items() if k in CAMERAS}
+
+def camera_config(paths):
+    if 'c1c' not in paths or set(paths)-set(CAMERAS):
+        raise ValueError
+    cam=obj(CAM)
+    for k in CAMERAS:
+        if k not in paths:
+            cam['paths'].pop(k,None)
+            continue
+        validate(dict(session=None,source=paths[k]))
+        cam['paths'].setdefault(k,dict(rtspTransport='tcp',sourceOnDemand=True))['source']=paths[k]
+    users=[u for u in cam['authInternalUsers'] if u['user']=='admin']
+    if len(users)!=1:
+        raise ValueError
+    u=users[0]
+    u['permissions']=[a for a in u['permissions'] if a.get('path') not in CAMERAS or a.get('action')!='read']
+    u['permissions'] += [dict(action='read',path=k) for k in paths]
+    return json.dumps(cam).encode()
+
+def archives():
+    return sorted([p.name for p in ARCHIVE.glob('*.nvt') if re.fullmatch(r'[0-9]{10}\.nvt',p.name)],reverse=True)
+
+def archive(force=False):
+    ARCHIVE.mkdir(mode=0o700,exist_ok=True)
+    now=int(time.time())
+    files=archives()
+    if files and not (ARCHIVE/'local.key').exists():
+        raise ValueError
+    if files and not force and 0<=now-int(files[0][:10])<86400:
+        return
+    data=snapshot()
+    validate(data)
+    if force and files and local_data(files[0])==data:
+        return
+    k=ARCHIVE/'local.key'
+    if not k.exists():
+        if files:
+            raise ValueError
+        write(k,secrets.token_hex(32).encode())
+    while (ARCHIVE/(str(now)+'.nvt')).exists():
+        now+=1
+    write(ARCHIVE/(str(now)+'.nvt'),crypt(read(k).decode(),json.dumps(data).encode()))
+    for old in archives()[7:]:
+        (ARCHIVE/old).unlink()
+
+def local_data(name):
+    if name not in archives():
+        raise ValueError
+    data=json.loads(crypt(read(ARCHIVE/'local.key').decode(),read(ARCHIVE/name),True))
+    validate(data)
+    return data
+
+def metrics(prev):
+    vals=list(map(int,Path('/proc/stat').read_text().splitlines()[0].split()[1:9]))
+    total,idle=sum(vals),sum(vals[3:5])
+    cpu=None
+    if prev and total>prev[0]:
+        cpu=max(0,min(100,round(100*(1-(idle-prev[1])/(total-prev[0])),1)))
+    mem={k:int(v.split()[0]) for k,v in (line.split(':') for line in Path('/proc/meminfo').read_text().splitlines())}
+    ram=round(100*(1-mem['MemAvailable']/mem['MemTotal']),1)
+    try:
+        temp=round(int(Path('/sys/class/thermal/thermal_zone0/temp').read_text())/1000,1)
+    except (OSError,ValueError):
+        temp=None
+    return (total,idle),[int(time.time()),cpu,ram,temp]
+
+def service_status():
+    try:
+        out=subprocess.run(['systemctl','is-active',*SERVICES],capture_output=True,text=True,timeout=4)
+        return dict(zip(SERVICES,out.stdout.splitlines()))
+    except (OSError,subprocess.TimeoutExpired):
+        return {}
+
+async def configure(d):
+    from http.cookies import SimpleCookie
+    old=obj(SESSION) if SESSION.exists() else {}
+    ip=d['ipad']
+    if not isinstance(ip,str) or not private(ip) or type(d['control']) is not bool:
+        raise ValueError
+    sid=old.get('cookie','')
+    gateway,token=[re.sub(r'^Bearer\s+','',d.get(k,'').strip(),flags=re.I) for k in ('gateway','mq')]
+    ids=re.split(r'[,;\s]+',d.get('ids','').strip()) if d.get('ids','').strip() else []
+    if len(ids)!=len(set(ids)) or len(ids)>100 or not all(re.fullmatch(r'(CHG|GTIL)[a-zA-Z0-9_-]+',v) for v in ids):
+        raise ValueError
+    if gateway and old.get('ids') and not token:
+        raise ValueError
+    async with ClientSession(timeout=ClientTimeout(total=24),cookie_jar=DummyCookieJar()) as client:
+        async def call(path,body=None):
+            nonlocal sid
+            h={'X-MQ':'1','Origin':WORKER,'Referer':WORKER+'/','Cookie':sid,'Content-Type':'text/plain;charset=UTF-8'}
+            async with client.request('POST' if body else 'GET',WORKER+path,headers=h,
+                    data=json.dumps(body) if body else None,allow_redirects=False) as r:
+                if r.status!=200:
+                    raise ValueError
+                if r.cookies:
+                    jar=SimpleCookie()
+                    jar.load(sid)
+                    jar.update(r.cookies)
+                    sid='; '.join(k+'='+v.coded_value for k,v in jar.items() if v['max-age']!='0')
+                if not body:
+                    return await r.json(content_type=None)
+        if gateway:
+            sid=''
+            await call('/pair',dict(code=gateway))
+        if not sid:
+            raise ValueError
+        if token:
+            if not ids:
+                raise ValueError
+            await call('/mq-config',dict(key=token,ids=','.join(ids)))
+        elif ids!=old.get('ids',[]):
+            raise ValueError
+        state=await call('/state')
+        if not isinstance(state.get('devices'),list) or ids and (not state.get('solarEnabled') or set(state.get('mqIds') or [])!=set(ids)):
+            raise ValueError
+    cfg=dict(ip=ip,cookie=sid,control=d['control'],ids=ids)
+    validate(dict(session=cfg,source=snapshot()['source']))
+    if old!=(obj(SESSION) if SESSION.exists() else {}):
+        raise ValueError
+    write(SESSION,json.dumps(cfg).encode())
+
 def snapshot():
-    return dict(session=obj(SESSION) if SESSION.exists() else None,
+    return dict(cameras=cameras(),session=obj(SESSION) if SESSION.exists() else None,
                 source=obj(CAM)['paths']['c1c']['source'])
 
 def validate(d):
@@ -92,7 +219,11 @@ def validate(d):
             set(s)-{'ip','control','ids','cookie'} or not isinstance(s.get('ids',[]),list)
             or not all(re.fullmatch(r'(CHG|GTIL)[A-Za-z0-9_-]+',v) for v in s.get('ids',[]))):
             raise ValueError
+    if not isinstance(d['source'],str) or any(ord(c)<33 for c in d['source']):
+        raise ValueError
     u=urlsplit(d['source'])
+    if u.port==0:
+        raise ValueError
     if u.scheme!='rtsp' or not private(u.hostname) or len(d['source'])>2048:
         raise ValueError
 
@@ -113,7 +244,7 @@ def install_changes(changes,services,ip):
             if data is None:
                 p.unlink(missing_ok=True)
             else:
-                write(p,data,0o644 if p==LAN else 0o600)
+                write(p,data,0o644 if p.suffix=='.py' else 0o600)
         for name in services:
             restart(name)
         if 'nvt' in services:
@@ -130,16 +261,16 @@ def install_changes(changes,services,ip):
             if data is None:
                 p.unlink(missing_ok=True)
             else:
-                write(p,data,0o644 if p==LAN else 0o600)
+                write(p,data,0o644 if p.suffix=='.py' else 0o600)
         for name in services:
             ctl('restart',name+'.service')
         raise
 
 def restore(d,ip):
     validate(d)
-    cam=obj(CAM)
-    cam['paths']['c1c']['source']=d['source']
-    install_changes({CAM:json.dumps(cam).encode(),SESSION:json.dumps(d['session']).encode()
+    paths=d.get('cameras',dict(cameras(),c1c=d['source']))
+    config=camera_config(paths)
+    install_changes({CAM:config,SESSION:json.dumps(d['session']).encode()
                      if d['session'] is not None else None},['nvt-camera','nvt'],ip)
 
 def version(data):
@@ -154,6 +285,15 @@ async def fetch(url):
             if len(data)>131072:
                 raise ValueError
             return data
+
+async def runtime_files(sha,code):
+    # Only application modules executed by the unprivileged dashboard services.
+    files={LAN:code}
+    for name in ('server.py','dashboard.py','mq_house.py'):
+        data=await fetch('https://raw.githubusercontent.com/'+REPO+'/'+sha+'/'+name)
+        compile(data,name,'exec')
+        files[ROOT/name]=data
+    return files
 
 async def latest():
     sha=json.loads(await fetch('https://api.github.com/repos/'+REPO+'/git/ref/heads/main'))['object']['sha']
@@ -184,6 +324,34 @@ def app(ip,password,secret):
     lock=asyncio.Lock()
     failures=[]
     candidate=None
+    history=[]
+    health={'error':False}
+    tickets={}
+    async def lifetime(app):
+        ready=asyncio.Event()
+        async def sample():
+            prev=None
+            while True:
+                try:
+                    prev,point=metrics(prev)
+                    history.append(point)
+                    del history[:-1440]
+                    async with lock:
+                        await asyncio.to_thread(archive)
+                    health['error']=False
+                except Exception as exc:
+                    health['error']=True
+                    print('Monitor:',type(exc).__name__,flush=True)
+                ready.set()
+                await asyncio.sleep(60 if prev else 120)
+        task=asyncio.create_task(sample())
+        await ready.wait()
+        try:
+            yield
+        finally:
+            task.cancel()
+            await asyncio.gather(task,return_exceptions=True)
+    site.cleanup_ctx.append(lifetime)
     async def handle(req):
         nonlocal candidate
         if req.host!=host:
@@ -205,7 +373,10 @@ def app(ip,password,secret):
                 return reply(429,error='Chờ 60 giây rồi thử lại.')
             try:
                 d=await req.json()
-                valid=hmac.compare_digest(await asyncio.to_thread(key,d['password'],secret[:16]),secret[16:])
+                tickets_copy=[k for k,v in tickets.items() if v<now]
+                for k in tickets_copy:
+                    del tickets[k]
+                valid=(d.get('action')=='status' and d.get('ticket') in tickets) or hmac.compare_digest(await asyncio.to_thread(key,d['password'],secret[:16]),secret[16:])
             except Exception:
                 valid=False
             if not valid:
@@ -214,8 +385,35 @@ def app(ip,password,secret):
             action=d.get('action')
             try:
                 if action=='status':
-                    return reply(**await overview(ip,password))
-                if action=='restart':
+                    ticket=d.get('ticket')
+                    if ticket not in tickets or not ticket:
+                        ticket=secrets.token_urlsafe(32)
+                        tickets[ticket]=now+310
+                    cfg=obj(SESSION) if SESSION.exists() else {}
+                    return reply(**await overview(ip,password),services=await asyncio.to_thread(service_status),
+                        history=history,archives=archives(),archiveError=health['error'],ticket=ticket,
+                        ids=cfg.get('ids',[]),cameras=list(cameras()))
+                if action=='configure':
+                    await asyncio.to_thread(archive,True)
+                    await configure(d)
+                elif action=='camera':
+                    paths=cameras()
+                    name=d['camera']
+                    if name not in CAMERAS:
+                        raise ValueError
+                    if d.get('remove') and name!='c1c':
+                        del paths[name]
+                    else:
+                        paths[name]=d['source']
+                    config=camera_config(paths)
+                    await asyncio.to_thread(archive,True)
+                    services=['nvt-camera','nvt'] if name=='c1c' else ['nvt-camera']
+                    await asyncio.to_thread(install_changes,{CAM:config},services,ip)
+                elif action=='local':
+                    data=await asyncio.to_thread(local_data,d['name'])
+                    await asyncio.to_thread(archive,True)
+                    await asyncio.to_thread(restore,data,ip)
+                elif action=='restart':
                     await asyncio.to_thread(restart,d['name'])
                 elif action=='backup':
                     data=snapshot()
@@ -225,7 +423,10 @@ def app(ip,password,secret):
                 elif action=='restore':
                     encrypted=base64.b64decode(d['data'],validate=True)
                     raw=await asyncio.to_thread(crypt,d['passphrase'],encrypted,True)
-                    await asyncio.to_thread(restore,json.loads(raw),ip)
+                    data=json.loads(raw)
+                    validate(data)
+                    await asyncio.to_thread(archive,True)
+                    await asyncio.to_thread(restore,data,ip)
                 elif action=='check':
                     candidate=None
                     sha,code=await latest()
@@ -238,7 +439,11 @@ def app(ip,password,secret):
                         return reply(409,error='Vui lòng kiểm tra lại phiên bản.')
                     code=candidate[1]
                     candidate=None
-                    await asyncio.to_thread(install_changes,{LAN:code},['nvt'],ip)
+                    files=await runtime_files(d['sha'],code)
+                    services=['nvt']
+                    if files[ROOT/'dashboard.py']!=read(ROOT/'dashboard.py'):
+                        services.insert(0,'nvt-dashboard')
+                    await asyncio.to_thread(install_changes,files,services,ip)
                 else:
                     raise ValueError
                 return reply(done=True)
@@ -261,40 +466,63 @@ input{background:#081c2d;color:white;border:1px solid #3b6078;width:100%}button{
 button.alt{background:#254c64;color:white}button:disabled{opacity:.45}#login{max-width:440px}#note{position:sticky;top:0;background:#091622;color:#ffce87;padding:10px 0;z-index:3}
 #stats{font-size:19px;white-space:pre-line}#events{max-height:230px;overflow:auto;white-space:pre-line}
 [hidden]{display:none!important}@media(max-width:720px){main{display:block}section{margin-bottom:14px}}
-</style><small>NVT HOME SERVER &nbsp; / &nbsp; TX3 MINI</small><h1>Quản trị máy chủ</h1>
+body{background:radial-gradient(ellipse at 8% 0,#153a48,transparent 48%),radial-gradient(ellipse at 96% 20%,#1b304b,transparent 55%),#071521;background-attachment:fixed;max-width:1250px}
+section{background:rgba(20,43,62,.76);border:1px solid #ffffff20;box-shadow:0 12px 36px #0002;backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px)}
+#note{background:#0b1f30ed;padding:8px 14px;border-radius:12px;margin:12px 0}#note:empty{display:none}
+.wide{grid-column:1/-1}.metrics{display:flex;flex-wrap:wrap;margin:0 -6px}.metric{flex:1;min-width:180px;padding:14px;margin:6px;border-radius:14px;background:#06182794}.metric strong{display:block;font-size:26px}.metric canvas{width:100%;height:85px;display:block}
+label{display:block;font-size:14px;color:#bdd3e1;margin-top:9px}input[type=checkbox]{width:auto}
+#services button{display:block;width:100%;text-align:left;margin:7px 0}#services span{float:right;color:#f7bd76}#services span.good{color:#72edd6}#services span.bad{color:#ff9499}
+select{width:100%;padding:12px;border-radius:10px;border:1px solid #3b6078;background:#091d2b;color:#fff;font:inherit}
+a{color:#88ead8;display:inline-block;margin:0 16px 6px 0}button:hover{filter:brightness(1.14)}button:active{transform:scale(.98)}
+</style><small>NVT HOME SERVER &nbsp; / &nbsp; TX3 MINI &nbsp; / &nbsp; ADMIN 1.1.0</small><h1>Quản trị máy chủ</h1>
 <section id="login"><label>Mật khẩu quản trị HTTPS<input id="pw" type="password" autocomplete="current-password"></label><button id="enter">Đăng nhập</button></section>
 <div id="note" role="status"></div>
 <main id="panel" hidden>
-<section><h2>Tổng quan <b id="ver"></b></h2><div id="stats"></div><p id="devices"></p>
+<section class="wide"><h2>Hiệu năng · 24 giờ qua</h2><div class="metrics"><div class="metric">CPU<strong id="cpuVal"></strong><canvas width="560" height="170" id="cpu"></canvas></div><div class="metric">RAM đã dùng<strong id="ramVal"></strong><canvas width="560" height="170" id="ram"></canvas></div><div class="metric">Nhiệt độ<strong id="tempVal"></strong><canvas width="560" height="170" id="temp"></canvas></div></div><p id="stamp">Mẫu mỗi phút · Lưu trong RAM</p></section><section><h2>Tổng quan <b id="ver"></b></h2><div id="stats"></div><p id="devices"></p>
 <button id="refresh">Làm mới</button><button class="alt" id="exit">Đăng xuất</button></section>
 <section><h2>Dịch vụ</h2><p>Chọn dịch vụ cần khởi động lại. Kết nối liên quan sẽ gián đoạn ngắn.</p>
 <div id="services"></div></section>
+<section><h2>Gateway và MQ Solar</h2>
+<p>Để trống token để giữ phiên. Nếu ghép Gateway mới, nhập lại token MQ và danh sách ID hiện có.</p>
+<label>IPv4 iPad<input id="ipad"></label>
+<label><input id="control" type="checkbox"> Cho phép điều khiển qua HTTP trong LAN</label>
+<label>Gateway Token<input autocomplete="off" type="password" id="gw"></label>
+<label>Device ID · CHG trước, GTIL sau<input id="ids"></label>
+<label>MQ Solar API Token<input autocomplete="off" type="password" id="mq"></label>
+<button id="savecfg">Kiểm tra và lưu</button></section>
+<section><h2>Camera trong mạng nhà</h2><div id="links"></div>
+<p>Chọn vị trí rồi nhập URL RTSP đầy đủ để thêm hoặc thay camera. Chuông cửa dùng C1C. Camera bổ sung xem qua HLS.</p>
+<select id="cam"><option value="c1c">C1C · Camera cổng</option><option value="cam2">Camera 2</option><option value="cam3">Camera 3</option><option value="cam4">Camera 4</option></select>
+<label>RTSP · IPv4 nội bộ<input id="source" type="password" autocomplete="off" placeholder="rtsp://…"></label>
+<button id="savecam">Lưu camera</button><button id="deletecam" class="alt" disabled>Gỡ camera</button>
+<h2 style="margin-top:24px">Bản sao trên TX3</h2>
+<p id="archiveStatus"></p><select id="copies"></select><button class="alt" id="local">Khôi phục bản đã chọn</button></section>
 <section><h2>Sao lưu và khôi phục</h2><p>Gồm nguồn RTSP, phiên Gateway, quyền iPad và ID Solar. Giữ mật khẩu sao lưu riêng để mở lại tệp.</p>
 <label>Mật khẩu sao lưu · 12–128 ký tự<input type="password" autocomplete="new-password" id="pass"></label>
 <button id="backup">Tải bản sao mã hóa</button><input type="file" id="file" accept=".nvt">
 <button id="restore" class="alt">Khôi phục từ tệp</button></section>
-<section><h2>Cập nhật Dashboard LAN</h2><p id="info">Kiểm tra mã lan.py trên nhánh main của NVT-Home-Server.</p>
+<section><h2>Cập nhật ứng dụng NVT</h2><p id="info">Kiểm tra GitHub · Cập nhật Dashboard LAN, máy chủ, Dashboard HTTPS và ảnh MQ. Quản trị và hệ điều hành cập nhật riêng.</p>
 <button id="check">Kiểm tra GitHub</button><button id="update" hidden>Cài phiên bản mới</button>
 <h2 style="margin-top:22px">Nhật ký trong RAM</h2><div id="events"></div></section>
 </main><script nonce="NONCE">
 function el(id){return document.getElementById(id)}
 var password='',sha='',expiry,busy=false
-function logout(){password='';sha='';el('pw').value=el('pass').value=el('file').value='';el('panel').hidden=true;el('login').hidden=false;el('note').textContent='';el('update').hidden=true;clearTimeout(expiry)}
+function logout(){ticket='';loaded=false;['source','gw','mq','ids','ipad'].forEach(function(k){el(k).value=''}) ;password='';sha='';el('pw').value=el('pass').value=el('file').value='';el('panel').hidden=true;el('login').hidden=false;el('note').textContent='';el('update').hidden=true;clearTimeout(expiry)}
 function draw(d){
- var h=d.health,c=h.camera||{};
+ refreshView(d);el('stamp').textContent='Mẫu mỗi phút · Lưu trong RAM · Làm mới 15 giây · '+new Date().toLocaleTimeString();var h=d.health,c=h.camera||{};
  el('panel').hidden=false;el('login').hidden=true;el('pw').value='';
- el('ver').textContent='v'+d.version;
+ el('ver').textContent='LAN v'+d.version;
  el('stats').textContent=h.service==null?'Chưa đọc được dịch vụ NVT':(h.temp==null?'—':h.temp+' °C')+' · '+h.ram+' MiB RAM trống · '+h.free+' GiB ổ trống';
  el('devices').textContent='iPad '+(d.ipad||'chưa ghép')+' · '+(d.control?'Cho phép điều khiển':'Chỉ xem')+' · '+(h.gateway_status||'Chưa có kết quả Gateway')+' · '+(h.solar||'MQ chưa rõ')+' · '+(c.active?c.fps_5s+' fps':'Camera nghỉ hoặc chưa rõ');
  el('events').textContent=(h.events||[]).map(function(e){return new Date(e[0]*1000).toLocaleString()+' · '+e[1]+(e[2]?' đã phục hồi':' gián đoạn')}).join('\\n')||'Chưa có sự kiện'
 }
-async function run(action,extra){
- if(busy)return;
+async function run(action,extra,auto){
+ if(busy){if(!auto)el('note').textContent='Đang tải dữ liệu. Vui lòng thử lại.';return}
  if(action==='status'&&!password)password=el('pw').value;
  if(!password){el('note').textContent='Nhập mật khẩu quản trị.';return}
- busy=true;clearTimeout(expiry);el('note').textContent='Đang xử lý…';
+ busy=true;if(!auto){clearTimeout(expiry);el('note').textContent='Đang xử lý…'}
  try{
- var r=await fetch('/admin',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(Object.assign({password:password,action:action},extra||{}))});
+ var r=await fetch('/admin',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(Object.assign({password:auto?'':password,ticket:auto?ticket:'',action:action},extra||{}))});
  if(r.status===401)logout();
  if(!r.ok)throw Error((await r.json()).error||'Yêu cầu thất bại');
  if(!password)return;
@@ -303,27 +531,63 @@ async function run(action,extra){
  }else{
  var d=await r.json();
  if(action==='status')draw(d);
+ if(d.done&&['configure','local','restore'].indexOf(action)>=0)loaded=false;
  if(action==='check'){sha=d.sha;el('info').textContent=(d.newer?'Có bản mới v':'GitHub v')+d.version+' · '+sha.slice(0,10);el('update').hidden=!d.newer}
  if(action==='update')el('update').hidden=true
  }
- el('note').textContent=action==='status'?'Dữ liệu lúc '+new Date().toLocaleTimeString():'Đã hoàn tất. Nhấn Làm mới để xem trạng thái.'
+ if(!auto)el('note').textContent=action==='status'?'Dữ liệu lúc '+new Date().toLocaleTimeString():'Đã hoàn tất. Nhấn Làm mới để xem trạng thái.'
  }catch(e){el('note').textContent=e.message}
- finally{busy=false;el('pass').value='';expiry=setTimeout(logout,300000)}
+ finally{busy=false;if(!auto){if(action==='configure'){el('gw').value=el('mq').value=''}if(action==='camera')el('source').value='';if(action==='backup'||action==='restore')el('pass').value='';expiryAt=Date.now()+300000;expiry=setTimeout(logout,300000)}}
 }
 el('enter').onclick=el('refresh').onclick=function(){run('status')};
 el('pw').onkeydown=function(e){if(e.key==='Enter')run('status')};
 el('exit').onclick=logout;
 window.addEventListener('pagehide',logout);
 var names={'nvt':'Máy chủ NVT','nvt-camera':'Camera','mosquitto':'MQTT','nvt-wifi':'Giám sát Wi-Fi','nvt-dashboard':'Dashboard HTTPS'};
-Object.keys(names).forEach(function(k){var b=document.createElement('button');b.className='alt';b.textContent=names[k];b.onclick=function(){if(confirm('Khởi động lại '+names[k]+'?'))run('restart',{name:k})};el('services').appendChild(b)});
+Object.keys(names).forEach(function(k){var b=document.createElement('button');b.className='alt';b.textContent=names[k];var dot=document.createElement('span');dot.id='svc-'+k;b.appendChild(dot);b.onclick=function(){if(confirm('Khởi động lại '+names[k]+'?'))run('restart',{name:k})};el('services').appendChild(b)});
 el('check').onclick=function(){run('check')};
-el('update').onclick=function(){if(confirm('Cài Dashboard '+sha.slice(0,10)+' và khởi động lại NVT?'))run('update',{sha:sha})};
+el('update').onclick=function(){if(confirm('Cài ứng dụng NVT '+sha.slice(0,10)+' và khởi động lại NVT?'))run('update',{sha:sha})};
 el('backup').onclick=function(){if(el('pass').value.length<12)return alert('Cần ít nhất 12 ký tự');run('backup',{passphrase:el('pass').value})};
 el('restore').onclick=function(){
  var f=el('file').files[0];if(!f||f.size>65536)return alert('Chọn tệp .nvt hợp lệ');
  if(!confirm('Thay thế phiên Gateway, quyền iPad, MQ và nguồn camera bằng bản sao đã chọn? NVT và camera sẽ khởi động lại.'))return;
  var reader=new FileReader();reader.onload=function(){run('restore',{passphrase:el('pass').value,data:reader.result.split(',')[1]})};reader.readAsDataURL(f)
 }
+var ticket='',loaded=false,expiryAt=0;
+function chart(id,rows,index,color,unit){
+ var a=el(id),ctx=a.getContext('2d'),w=a.width,h=a.height;
+ ctx.clearRect(0,0,w,h);ctx.lineWidth=2;
+ for(var i=0;i<4;i++){ctx.strokeStyle='#294659';ctx.beginPath();ctx.moveTo(0,6+i*(h-12)/3);ctx.lineTo(w,6+i*(h-12)/3);ctx.stroke()}
+ var last=null,t=Date.now()/1000;ctx.fillStyle=ctx.strokeStyle=color;ctx.lineWidth=4;
+ if(rows.length)t=rows[rows.length-1][0];
+ rows.forEach(function(r){if(r[index]==null||r[0]<t-86400)return;
+ var x=6+(w-12)*(1-(t-r[0])/86400),y=h-6-(h-12)*Math.min(100,Math.max(0,r[index]))/100;
+ if(last&&r[0]-last[2]<150){ctx.beginPath();ctx.moveTo(last[0],last[1]);ctx.lineTo(x,y);ctx.stroke()}
+ last=[x,y,r[0],r[index]]});
+ if(last){ctx.beginPath();ctx.arc(last[0],last[1],6,0,2*Math.PI);ctx.fill()}
+ el(id+'Val').textContent=last?last[3]+unit:'Đang đo'
+}
+function refreshView(d){
+ ticket=d.ticket;
+ chart('cpu',d.history,1,'#70e7cf','%');chart('ram',d.history,2,'#81bafa','%');chart('temp',d.history,3,'#ffbe76',' °C');
+ Object.keys(names).forEach(function(k){var v=d.services[k],node=el('svc-'+k);
+ node.textContent=v==='active'?'● Đang chạy':v==='inactive'?'● Đã dừng':v==='failed'?'● Lỗi':v||'Chưa rõ';node.className=v==='active'?'good':v==='failed'||v==='inactive'?'bad':''});
+ if(!loaded){el('ipad').value=d.ipad||'';el('ids').value=d.ids.join(', ');el('control').checked=d.control;loaded=true}
+ var copies=el('copies'),before=copies.value;
+ if(copies.dataset.items!==d.archives.join()){
+ copies.textContent='';copies.dataset.items=d.archives.join();
+ d.archives.forEach(function(k){var o=new Option(new Date(parseInt(k,10)*1000).toLocaleString(),k);copies.add(o)});
+ if(d.archives.indexOf(before)>=0)copies.value=before}
+ el('local').disabled=!copies.value;
+ el('archiveStatus').textContent=d.archiveError?'Chưa sao lưu hoặc thu thập được số liệu. Kiểm tra nhật ký.':'Mỗi 24 giờ và trước khi đổi cấu hình · '+d.archives.length+'/7 bản. Tải bản riêng về máy để dự phòng hỏng thẻ.';
+ el('links').textContent='';d.cameras.forEach(function(k){if(!/^(c1c|cam[234])$/.test(k))return;var a=document.createElement('a');a.href='http://'+location.hostname+':8888/'+k+'/';a.target='_blank';a.rel='noopener noreferrer';a.textContent=k.toUpperCase()+' ↗';el('links').appendChild(a)})
+}
+el('savecfg').onclick=function(){if(confirm('Xác minh và lưu cấu hình mới cho iPad?'))run('configure',{ipad:el('ipad').value.trim(),control:el('control').checked,gateway:el('gw').value,mq:el('mq').value,ids:el('ids').value})};
+el('cam').onchange=function(){el('deletecam').disabled=this.value==='c1c';el('source').value=''};
+function setCamera(remove){if(confirm((remove?'Gỡ ':'Thay nguồn ')+el('cam').value+' và khởi động lại dịch vụ camera?'))run('camera',{camera:el('cam').value,remove:remove,source:el('source').value.trim()})}
+el('savecam').onclick=function(){setCamera(false)};el('deletecam').onclick=function(){setCamera(true)};
+el('local').onclick=function(){if(confirm('Thay thế cấu hình iPad, Gateway, MQ và camera bằng bản đã chọn?'))run('local',{name:el('copies').value})};
+setInterval(function(){if(password&&ticket&&!busy&&!document.hidden&&Date.now()<expiryAt)run('status',{},true)},15000);
 </script></html>"""
 
 def setup(identifier):
@@ -343,8 +607,8 @@ def setup(identifier):
             sys.exit('Cần mật khẩu riêng, đủ dài và nhập trùng khớp.')
         salt=os.urandom(16)
         write(AUTH,salt+key(pw,salt))
-    if version(read(Path(__file__).with_name('lan.py'))) < (1,0,9):
-        sys.exit('Cần Dashboard LAN từ v1.0.9')
+    if version(read(Path(__file__).with_name('lan.py'))) < (1,1,0):
+        sys.exit('Cần Dashboard LAN từ v1.1.0')
     lan.install_lan(identifier)
     install.write(ROOT/'admin.py',Path(__file__).read_bytes(),0o600)
     install.write(UNIT,SERVICE,0o644)
