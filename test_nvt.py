@@ -61,6 +61,25 @@ class Tests(unittest.TestCase):
             with self.assertRaises(SystemExit):
                 install.check()
 
+    def test_preview(self):
+        from unittest.mock import patch
+        camera = s.Preview()
+        camera.frames = lambda: iter([b'jpeg-test'])
+        env = dict(PATH_INFO='/camera.mjpg', REQUEST_METHOD='GET')
+        statuses = []
+        def start(status, headers):
+            statuses.append(status)
+        with patch.object(s, 'preview', camera), patch.object(s, 'token', b'Basic test', create=True):
+            s.app(env, start)
+            env['HTTP_AUTHORIZATION'] = 'Basic test'
+            streams = [s.app(env, start) for _ in range(3)]
+            self.assertEqual([x[:3] for x in statuses], ['401','200','200','503'])
+            for stream in streams[:2]:
+                self.assertIn(b'Content-Length: 9\r\n\r\njpeg-test\r\n', next(stream))
+                stream.close()
+            self.assertTrue(camera.slots.acquire(False))
+            self.assertTrue(camera.slots.acquire(False))
+
     def test_ring(self):
         self.assertTrue(s.ingest('nvt/doorbell', b'1', 100))
         self.assertFalse(s.ingest('nvt/doorbell', b'1', 101))
@@ -69,3 +88,4 @@ class Tests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
