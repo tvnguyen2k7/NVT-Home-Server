@@ -107,3 +107,8 @@ Yêu cầu bản NVT có /ipad và Dashboard HTTPS đã cài. Chạy `sudo pytho
 Lịch, thời tiết và camera dùng được khi chưa ghép. Để xem thêm trạng thái thiết bị, chạy qua SSH `sudo python3 lan.py pair IP-IPAD` với IP Wi-Fi của iPad. Nhập Gateway Token ở lời nhắc ẩn. Phiên Gateway được lưu phía TX3 với quyền 0600, giới hạn một IP, ghép lại khi IP thay đổi hoặc phiên hết hạn. Cấu hình MQ và sao lưu bố cục trên bản HTTPS. Bản LAN có thể đọc cài đặt đã lưu nếu Gateway hỗ trợ. Dùng `pair-control` thay `pair` chỉ khi chấp nhận cho phép lệnh điều khiển qua HTTP trên mạng riêng. Giới hạn IP không bảo vệ khỏi người có khả năng can thiệp lưu lượng LAN. Không gửi mã Gateway từ trang HTTP. Các cổng HTTPS vẫn hoạt động độc lập.
 
 Gỡ chế độ LAN và phiên ghép bằng `sudo python3 lan.py remove`. Dịch vụ nvt trở về cách chạy cũ.
+
+
+### Dashboard LAN v1.0.3
+
+Cài lại bằng `sudo python3 lan.py install UUID` sau khi cập nhật mã nguồn. Trình cài tải và kiểm tra SHA256 của hai ảnh MQ Solar từ Worker, lưu trên TX3. Dashboard phục vụ ảnh ban ngày và ban đêm ngay cả khi chưa ghép Gateway. Các cài đặt HTTPS mới cũng có hai đường dẫn ảnh.
