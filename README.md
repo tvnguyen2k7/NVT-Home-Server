@@ -147,3 +147,11 @@ Từ ADMIN 1.1.0 chọn Kiểm tra GitHub rồi Cài phiên bản mới. Sau khi
 Trang /health đọc cấu hình tự khởi động của 6 dịch vụ mỗi phút qua systemd. nvt-wifi được nvt kéo lên qua Wants. NRestarts là số lần tự khởi động lại do systemd ghi nhận, không phải số lần mất điện. Cần thử khởi động thực tế để xác nhận thiết bị tự khởi động từ USB và lấy lại đúng IP.
 
 Nhật ký 64 sự kiện gần nhất lưu trong /var/lib/nvt/incidents.json, ghi khi có thay đổi, tối đa mỗi phút và khi dừng bình thường. Có thể mất sự kiện chưa ghi nếu mất điện. Thẻ Nhật ký trong RAM tại Admin vẫn hiển thị phiên hiện tại. Khi SQLite bận hoặc lỗi, luồng ghi riêng thử lại sau 15 giây với số liệu mới nhất. Không khôi phục toàn bộ mẫu bị thiếu trong thời gian lỗi.
+
+### v1.1.2 · Quyền truy cập nhiều thiết bị
+
+Cập nhật cả Admin và LAN bằng SSH trong thư mục dự án với `git pull --ff-only && sudo python3 admin.py install UUID`. Dùng UUID phân vùng USB đang hoạt động. Nút cập nhật trên Admin cũ chỉ thay các module ứng dụng nên không thêm được trình quản lý IP mới. Mở lại https://IP-TX3:8445/admin và kiểm tra ADMIN 1.1.2.
+
+Bảng Quyền truy cập Dashboard hiển thị IP của máy đang mở Admin. Giữ iPad chính trong phần Gateway và MQ Solar. Thêm tối đa 16 IP riêng khác. Chế độ mặc định Chỉ xem đọc được trạng thái, Solar và cài đặt dùng chung. Điều khiển cho phép cả điều khiển cổng, đồng bộ và thay đổi cài đặt chung. Thay đổi quyền được lưu vào cùng phiên Gateway, có trong bản sao mới. Khôi phục bản cũ sẽ thay thế danh sách quyền. Khi IP vừa được thêm, tải lại /dashboard. Nếu đổi quyền, Dashboard đang hoạt động cập nhật theo lần đọc trạng thái tiếp theo. Mỗi màn hình hoạt động hỏi Gateway khoảng 2 giây/lần. Khi đổi IP thiết bị cần thu hồi IP cũ và thêm IP mới.
+
+Chỉ cấp quyền trong LAN tin cậy, nên đặt DHCP cố định cho từng máy. IP không xác minh danh tính người dùng. Cổng 8080 dùng HTTP. Phân quyền áp dụng cho truy vấn Gateway/MQ của Dashboard và lệnh ghi dữ liệu, không thay thế mật khẩu web NVT hoặc phân quyền camera độc lập. Camera, trạng thái hệ thống và lịch sử Solar trên trang gốc vẫn theo xác thực hiện có. Máy ngoài TX3 gửi HTTP POST tới /api/doorbell và /api/solar cần quyền điều khiển. MQTT cục bộ không thay đổi. Không nhập lại token khi chỉ thêm thiết bị. Dấu sao là chỉ báo đã cấu hình và không xác nhận token còn hiệu lực.
