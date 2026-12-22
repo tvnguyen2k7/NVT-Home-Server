@@ -57,7 +57,7 @@ def page(html):
     html=html.replace("function send(d,c,value){","function send(d,c,value){if(!state.lanControl)return msg('Điều khiển đang tắt trên HTTP');")
     html=html.replace("b.disabled=!!test||demo||!a", "b.disabled=!state.lanControl||!!test||demo||!a")
     html=html.replace("b.textContent=test||demo?", "b.textContent=!state.lanControl?'Chỉ xem':test||demo?")
-    html=html.replace('v1.0.1 · Camera','v1.0.5 · Camera')
+    html=html.replace('v1.0.1 · Camera','v1.0.6 · Camera')
     html=html.replace('</style>','''
 #cards button[data-a],#openGate{touch-action:manipulation}
 #cards button[data-a]:active,#openGate:active{transform:scale(.94);filter:brightness(1.45)}
@@ -116,6 +116,18 @@ function send(d,c,value){''')
   if(p)[650,1600,3200,6000].forEach(function(ms){setTimeout(function(){if(pending5[id]===p)refresh5()},ms)})
  },function(){if(p)finish5(id,p,true);else msg('Chưa xác nhận lệnh. Kiểm tra thiết bị trước khi thử lại.')})""")
 
+    # Commands sent from other clients have no local tap to trigger refresh5.
+    # Reuse the normal poll guard and leave retry scheduling to the error path.
+    html=html.replace('setInterval(poll,15000);', """
+function externalState6(){
+ if(!lastOK||current6||document.hidden||asleep6||nvtLocal||demo)return;
+ poll()
+}
+setInterval(externalState6,2000);
+window.addEventListener('focus',externalState6);
+""")
+    if 'function externalState6()' not in html:
+        raise ValueError('Không tìm thấy lịch cập nhật trạng thái Dashboard')
     html=html.replace('layout();weather();forecast();if(demo)', 'layout();render();weather();forecast();if(demo)')
     if "'/lan/'+path" not in html or 'nvtNext' not in html or 'id=code ' in html:
         raise ValueError('Dashboard không tương thích')
