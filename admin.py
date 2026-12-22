@@ -62,7 +62,7 @@ def write(path,data,mode=0o600):
             Path(f.name).unlink(missing_ok=True)
 
 def key(password,salt):
-    if not isinstance(password,str) or not 12<=len(password)<=128:
+    if not isinstance(password,str) or not 8<=len(password)<=128:
         raise ValueError
     return hashlib.pbkdf2_hmac('sha256',password.encode(),salt,600000,32)
 
@@ -519,7 +519,7 @@ a{color:#88ead8;display:inline-block;margin:0 16px 6px 0}button:hover{filter:bri
 #aclRows .remove{color:#ffbda8;background:#492e38}
 #aclRows span{min-width:120px}#aclEntry{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
 #aclEntry input,#aclEntry select{flex:1;min-width:150px;width:auto}
-</style><small>NVT HOME SERVER &nbsp; / &nbsp; TX3 MINI &nbsp; / &nbsp; ADMIN 1.1.2</small><h1>Quản trị máy chủ</h1>
+</style><small>NVT HOME SERVER &nbsp; / &nbsp; TX3 MINI &nbsp; / &nbsp; ADMIN 1.1.3</small><h1>Quản trị máy chủ</h1>
 <section id="login"><label>Mật khẩu quản trị HTTPS<input id="pw" type="password" autocomplete="current-password"></label><button id="enter">Đăng nhập</button></section>
 <div id="note" role="status"></div>
 <main id="panel" hidden>
@@ -549,7 +549,7 @@ a{color:#88ead8;display:inline-block;margin:0 16px 6px 0}button:hover{filter:bri
 <h2 style="margin-top:24px">Bản sao trên TX3</h2>
 <p id="archiveStatus"></p><select id="copies"></select><button class="alt" id="local">Khôi phục bản đã chọn</button></section>
 <section><h2>Sao lưu và khôi phục</h2><p>Gồm nguồn RTSP, phiên Gateway, quyền iPad và ID Solar. Giữ mật khẩu sao lưu riêng để mở lại tệp.</p>
-<label>Mật khẩu sao lưu · 12–128 ký tự<input type="password" autocomplete="new-password" id="pass"></label>
+<label>Mật khẩu sao lưu · 8–128 ký tự<input type="password" autocomplete="new-password" id="pass"></label>
 <button id="backup">Tải bản sao mã hóa</button><input type="file" id="file" accept=".nvt">
 <button id="restore" class="alt">Khôi phục từ tệp</button></section>
 <section><h2>Cập nhật ứng dụng NVT</h2><p id="info">Kiểm tra GitHub · Cập nhật Dashboard LAN, máy chủ, Dashboard HTTPS và ảnh MQ. Quản trị và hệ điều hành cập nhật riêng.</p>
@@ -599,7 +599,7 @@ var names={'nvt':'Máy chủ NVT','nvt-camera':'Camera','mosquitto':'MQTT','nvt-
 Object.keys(names).forEach(function(k){var b=document.createElement('button');b.className='alt';b.textContent=names[k];var dot=document.createElement('span');dot.id='svc-'+k;b.appendChild(dot);b.onclick=function(){if(confirm('Khởi động lại '+names[k]+'?'))run('restart',{name:k})};el('services').appendChild(b)});
 el('check').onclick=function(){run('check')};
 el('update').onclick=function(){if(confirm('Cài ứng dụng NVT '+sha.slice(0,10)+' và khởi động lại NVT?'))run('update',{sha:sha})};
-el('backup').onclick=function(){if(el('pass').value.length<12)return alert('Cần ít nhất 12 ký tự');run('backup',{passphrase:el('pass').value})};
+el('backup').onclick=function(){if(Array.from(el('pass').value).length<8||Array.from(el('pass').value).length>128)return alert('Cần 8–128 ký tự');run('backup',{passphrase:el('pass').value})};
 el('restore').onclick=function(){
  var f=el('file').files[0];if(!f||f.size>65536)return alert('Chọn tệp .nvt hợp lệ');
  if(!confirm('Thay thế phiên Gateway, quyền iPad, MQ và nguồn camera bằng bản sao đã chọn? NVT và camera sẽ khởi động lại.'))return;
@@ -670,6 +670,53 @@ el('local').onclick=function(){if(confirm('Thay thế cấu hình iPad, Gateway,
 setInterval(function(){if(password&&ticket&&!busy&&!document.hidden&&Date.now()<expiryAt)run('status',{},true)},15000);
 </script></html>"""
 
+def change_password(kind):
+    import lan
+    cfg=obj(ROOT/'nvt.json')
+    old=read(AUTH)
+    if kind=='admin':
+        prompt='Mật khẩu Admin mới (8–128 ký tự ASCII): '
+    elif kind=='web':
+        prompt='Mật khẩu Dashboard và luồng camera (8–96 chữ hoặc số ASCII): '
+    else:
+        sys.exit('Chọn admin hoặc web.')
+    pw=lan.masked_token(prompt)
+    if kind=='web' and not re.fullmatch('[A-Za-z0-9]{8,96}',pw):
+        sys.exit('Cần 8–96 chữ hoặc số ASCII.')
+    if not 8<=len(pw)<=128 or not pw.strip() or pw==cfg['password'] or hmac.compare_digest(key(pw,old[:16]),old[16:]):
+        sys.exit('Cần mật khẩu mới khác hai mật khẩu đang dùng, từ 8 ký tự.')
+    if pw!=lan.masked_token('Nhập lại mật khẩu mới: '):
+        sys.exit('Hai lần nhập không khớp.')
+    if kind=='admin':
+        salt=os.urandom(16)
+        changes={AUTH:salt+key(pw,salt)}
+        units=['nvt-admin.service']
+    else:
+        cam=obj(CAM)
+        users=[u for u in cam['authInternalUsers'] if u.get('user')=='admin']
+        if len(users)!=1 or users[0].get('pass')!=cfg['password']:
+            sys.exit('Cần kiểm tra cấu hình tài khoản camera trước khi đổi.')
+        users[0]['pass']=cfg['password']=pw
+        changes={ROOT/'nvt.json':json.dumps(cfg).encode(),CAM:json.dumps(cam).encode()}
+        units=['nvt-camera.service','nvt.service','nvt-dashboard.service','nvt-admin.service']
+        if Path('/etc/systemd/system/nvt-ipad.service').exists():
+            units.append('nvt-ipad.service')
+    before={p:read(p) for p in changes}
+    try:
+        for path,data in changes.items():
+            write(path,data)
+        ctl('restart',*units)
+        time.sleep(4)
+        for unit in units:
+            ctl('is-active','--quiet',unit)
+    except BaseException:
+        for path,data in before.items():
+            write(path,data)
+        ctl('restart',*units)
+        raise
+    print('Đã đổi mật khẩu. Đăng nhập lại trên các thiết bị liên quan.')
+
+
 def setup(identifier):
     import install,lan
     install.check(identifier)
@@ -682,13 +729,13 @@ def setup(identifier):
         install.run('apt-get','install','-y','--no-install-recommends','python3-cryptography','python3-aiohttp')
     cfg=obj(ROOT/'nvt.json')
     if not AUTH.exists():
-        pw=lan.masked_token('Tạo mật khẩu quản trị riêng (12–128 ký tự): ')
-        if not 12<=len(pw)<=128 or pw==cfg['password'] or pw!=lan.masked_token('Nhập lại mật khẩu quản trị: '):
+        pw=lan.masked_token('Tạo mật khẩu quản trị riêng (8–128 ký tự): ')
+        if not 8<=len(pw)<=128 or not pw.strip() or pw==cfg['password'] or pw!=lan.masked_token('Nhập lại mật khẩu quản trị: '):
             sys.exit('Cần mật khẩu riêng, đủ dài và nhập trùng khớp.')
         salt=os.urandom(16)
         write(AUTH,salt+key(pw,salt))
-    if version(read(Path(__file__).with_name('lan.py'))) < (1,1,2):
-        sys.exit('Cần Dashboard LAN từ v1.1.2')
+    if version(read(Path(__file__).with_name('lan.py'))) < (1,1,3):
+        sys.exit('Cần Dashboard LAN từ v1.1.3')
     lan.install_lan(identifier)
     install.write(ROOT/'admin.py',Path(__file__).read_bytes(),0o600)
     install.write(UNIT,SERVICE,0o644)
@@ -710,6 +757,8 @@ if __name__=='__main__':
         if not private(cfg['ip']):
             sys.exit('Cần IP LAN')
         web.run_app(app(cfg['ip'],cfg['password'],read(AUTH)),host=cfg['ip'],port=8445,ssl_context=ctx,access_log=None)
+    elif len(sys.argv)==3 and sys.argv[1]=='passwd':
+        change_password(sys.argv[2])
     elif len(sys.argv)==3 and sys.argv[1]=='install':
         setup(str(uuid.UUID(sys.argv[2])))
     else:
