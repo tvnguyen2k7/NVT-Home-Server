@@ -86,3 +86,57 @@ assert value == """ + repr(expected))
                     self.assertEqual(buf.count(b'*'),sum(32<=b<=126 for b in data))
             finally:
                 os.close(fd)
+
+
+
+class SolarTests(unittest.TestCase):
+    def test_ids(self):
+        import lan
+        self.assertEqual(lan.device_ids('CHG1, CHG2;GTIL1'),['CHG1','CHG2','GTIL1'])
+        for txt in ('CHG1 CHG1','','abc'):
+            with self.assertRaises(ValueError):
+                lan.device_ids(txt)
+
+    def test_missing_inverter_and_stale_charger(self):
+        from unittest.mock import Mock
+        import lan
+        nvt=Mock(connected=True)
+        nvt.client.publish.return_value.rc=0
+        s=lan.Solar()
+        s.reset({'ids':['CHG1','CHG2','CHG3','GTIL1','GTIL2']})
+        for i in (1,2,3):
+            s.accept(dict(id='CHG'+str(i),payload=dict(charge_power=i,secret='x')),nvt,10)
+        nvt.client.publish.assert_called_once_with('nvt/solar','{"watts": 6}',qos=1)
+        self.assertNotIn('secret',str(s.snapshot(11)))
+        s.accept(dict(id='CHG1',payload=dict(charge_power=0)),nvt,26)
+        self.assertEqual(nvt.client.publish.call_count,1)
+        self.assertEqual(len(s.snapshot(26)['rows']),1)
+        for k in ('CHG2','CHG3'):
+            s.accept(dict(id=k,payload=dict(charge_power=0)),nvt,27)
+        nvt.client.publish.assert_called_with('nvt/solar','{"watts": 0}',qos=1)
+
+
+class SetupTests(unittest.IsolatedAsyncioTestCase):
+    async def test_session(self):
+        import os,tempfile,lan
+        from pathlib import Path
+        from aiohttp import web
+        from aiohttp.test_utils import TestServer
+        app=web.Application()
+        async def setup(req):
+            assert req.cookies.get('gateway')=='demo'
+            r=web.json_response({})
+            r.set_cookie('mq','new',secure=True,httponly=True)
+            return r
+        async def state(req):
+            enabled=req.cookies.get('mq')=='new' and req.cookies.get('gateway')=='demo'
+            return web.json_response(dict(solarEnabled=enabled,mqIds=['CHG1']))
+        app.router.add_post('/mq-config',setup)
+        app.router.add_get('/state',state)
+        async with TestServer(app) as test:
+            with tempfile.TemporaryDirectory() as folder, patch.object(lan,'SESSION',Path(folder)/'session'), patch.object(lan,'CLOUD',str(test.make_url('/')).rstrip('/')), patch('builtins.input',return_value='CHG1'), patch.object(lan,'masked_token',return_value='dummy'),patch('builtins.print'):
+                lan.save_session(dict(cookie='gateway=demo',control=False))
+                await lan.setup_mq()
+                self.assertFalse(lan.session()['control'])
+                self.assertEqual(lan.session()['ids'],['CHG1'])
+                self.assertEqual(os.stat(lan.SESSION).st_mode & 0o777,0o600)
