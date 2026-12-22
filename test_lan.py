@@ -23,6 +23,25 @@ class LanTests(unittest.IsolatedAsyncioTestCase):
         r=await self.c.get('/dashboard',headers=self.h)
         self.assertEqual(await r.text(),'ok')
 
+    async def test_health_auth(self):
+        for path in ('/health','/api/health'):
+            self.assertEqual((await self.c.get(path)).status,401)
+        r=await self.c.get('/health',headers=self.h)
+        self.assertEqual(r.status,200)
+        self.assertEqual(r.headers['Cache-Control'],'no-store')
+
+    async def test_health_private(self):
+        import lan,time
+        solar=lan.Solar()
+        solar.reset(dict(cookie='private-cookie',ids=['CHGsecret','GTILsecret']))
+        solar.rows['CHGsecret']=(time.monotonic(),{})
+        nvt=SimpleNamespace(sample=None,connected=True,ring=0,preview=SimpleNamespace(stats=lambda:dict(active=False)))
+        value=lan.health(nvt,solar,time.monotonic(),[None,None])
+        self.assertEqual(value['chg'],[1,1])
+        self.assertEqual(value['inv'],[0,1])
+        self.assertNotIn('secret',str(value))
+        self.assertNotIn('private-cookie',str(value))
+
     async def test_access(self):
         with patch('lan.session',return_value={'ip':'127.0.0.1','cookie':'dummy','control':False}):
             for path in ('command','pair','mq-config','learn'):
