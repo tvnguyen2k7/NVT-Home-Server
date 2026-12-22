@@ -28,15 +28,36 @@ def page(html):
  $('badge').onclick=function(){location.reload()}
 }
 """)
-    replace('function setupSolar(){','var nvtLocal=',"""function setupSolar(){msg('Cấu hình MQ trên Dashboard HTTPS từ máy tính')}
+    replace('function setupSolar(){','var nvtLocal=',"""function setupSolar(){msg('Cấu hình trên TX3 bằng SSH · sudo python3 lan.py mq')}
 """)
-    html=html.replace("new WebSocket('wss://'+location.host+'/solar')","new WebSocket('ws://'+location.host+'/lan/solar')")
+    replace('function connectMQ(){','function updateSolar(){', '''function connectMQ(){
+ if(demo||!state.solarEnabled||document.hidden||mqSocket||Date.now()<retryAt||!mqSet.length)return;
+ var x=mqSocket=new XMLHttpRequest();mqSince=Date.now();x.close=function(){x.abort()};
+ x.open('GET','/lan/solar');x.setRequestHeader('X-MQ','1');x.timeout=4000;
+ x.onloadend=function(){
+  if(mqSocket!==x)return;
+  mqSocket=null;retryAt=Date.now()+1000;
+  if(x.status!==200){mqNote='TX3 · Mất kết nối MQ';return}
+  var s=JSON.parse(x.responseText),now=Date.now();mqNote=s.note;mqRows={};lastMQ=0;checkDay();
+  s.rows.forEach(function(r){
+   if(mqSet.indexOf(r.id)<0)return;
+   var v=r.payload;if(v.limmiter_power==null)v.limmiter_power=v.limiter_power;
+   if(v.limmiter_today==null)v.limmiter_today=v.limiter_today;
+   lastMQ=Math.max(lastMQ,now-r.age);mqRows[r.id]={time:now-r.age,v:v};
+   var daily=mqDaily[r.id]||(mqDaily[r.id]={});
+   ['today_kwh','energy_today','limmiter_today'].forEach(function(k){if(typeof v[k]==='number'&&v[k]>=0)daily[k]=k==='limmiter_today'?Math.max(daily[k]||0,v[k]):v[k]})
+  });
+  if(lastMQ-cacheStamp>8000){cacheStamp=lastMQ;try{localStorage.setItem('solarDay',JSON.stringify({tag:dayTag,values:mqDaily}))}catch(e){}}
+  state.solar=calculateSolar(mqSet,mqRows,mqDaily,now);solar();mqFeedback()
+ };x.send()
+}
+''')
     html=html.replace(",'/'+path);if(job)",",'/lan/'+path);if(job)")
     html=html.replace("if(nvtLocal)return pair()", "if(nvtLocal)return location.reload()")
     html=html.replace("function send(d,c,value){","function send(d,c,value){if(!state.lanControl)return msg('Điều khiển đang tắt trên HTTP');")
     html=html.replace("b.disabled=!!test||demo||!a", "b.disabled=!state.lanControl||!!test||demo||!a")
     html=html.replace("b.textContent=test||demo?", "b.textContent=!state.lanControl?'Chỉ xem':test||demo?")
-    html=html.replace('v1.0.1 · Camera','v1.0.3 · Camera')
+    html=html.replace('v1.0.1 · Camera','v1.0.4 · Camera')
     html=html.replace('layout();weather();forecast();if(demo)', 'layout();render();weather();forecast();if(demo)')
     if "'/lan/'+path" not in html or 'nvtNext' not in html or 'id=code ' in html:
         raise ValueError('Dashboard không tương thích')
@@ -56,7 +77,7 @@ def headers(cookie):
             'Content-Type':'text/plain;charset=UTF-8','User-Agent':'NVT-Home-Server/1.0.1'}
 
 
-def masked_token():
+def masked_token(prompt='Gateway Token: '):
     import termios
     with open('/dev/tty', 'r+b', buffering=0) as tty:
         fd = tty.fileno()
@@ -69,7 +90,7 @@ def masked_token():
         chars = []
         try:
             termios.tcsetattr(fd, termios.TCSANOW, mode)
-            tty.write(b'Gateway Token: ')
+            tty.write(prompt.encode())
             while True:
                 ch = tty.read(1)
                 if not ch or ch in (b'\x03', b'\x04'):
@@ -105,23 +126,150 @@ async def pair(ipad,control):
         async with client.get(CLOUD+'/state',headers=headers(cookie),allow_redirects=False) as r:
             if r.status!=200 or not isinstance((await r.json(content_type=None)).get('devices'),list):
                 sys.exit('Không xác nhận được phiên Gateway')
-    import tempfile
-    with tempfile.NamedTemporaryFile(mode='w',dir=SESSION.parent,delete=False) as f:
-        json.dump(dict(ip=str(ip),cookie=cookie,control=control),f)
-        st=SESSION.parent.stat()
-        os.fchown(f.fileno(),st.st_uid,st.st_gid)
-    os.replace(f.name,SESSION)
+    save_session(dict(ip=str(ip),cookie=cookie,control=control))
     print('Đã ghép. Tải lại /dashboard trên iPad.')
 
 
+def save_session(cfg):
+    import tempfile
+    with tempfile.NamedTemporaryFile(mode='w',dir=SESSION.parent,delete=False) as f:
+        json.dump(cfg,f)
+        st=SESSION.parent.stat()
+        os.fchown(f.fileno(),st.st_uid,st.st_gid)
+    os.replace(f.name,SESSION)
+
+
+def device_ids(raw):
+    ids=re.split(r'[,;\s]+',raw.strip())
+    if len(set(ids))!=len(ids) or not all(re.fullmatch(r'(CHG|GTIL)[a-zA-Z0-9_-]+',v) for v in ids):
+        raise ValueError('ID phải bắt đầu bằng CHG hoặc GTIL và không được trùng')
+    return ids
+
+
+async def setup_mq():
+    cfg=session()
+    if not cfg.get('cookie'):
+        sys.exit('Cần ghép Gateway trước bằng lệnh pair')
+    try:
+        ids=device_ids(input('Device ID (CHG..., GTIL..., cách nhau bằng dấu phẩy): '))
+    except ValueError as e:
+        sys.exit(str(e))
+    key=re.sub(r'^Bearer\s+','',masked_token('MQ Solar API Token: ').strip(),flags=re.I)
+    if not key:
+        sys.exit('Chưa nhập token MQ')
+    async with ClientSession(timeout=ClientTimeout(total=26),cookie_jar=DummyCookieJar()) as http:
+        async with http.post(CLOUD+'/mq-config',headers=headers(cfg['cookie']),
+                             data=json.dumps({'key':key,'ids':','.join(ids)}),allow_redirects=False) as r:
+            if r.status!=200:
+                sys.exit('Không lưu được MQ, HTTP '+str(r.status))
+            from http.cookies import SimpleCookie
+            jar=SimpleCookie()
+            jar.load(cfg['cookie'])
+            jar.update(r.cookies)
+            cookie='; '.join(k+'='+v.coded_value for k,v in jar.items() if v['max-age']!='0')
+        async with http.get(CLOUD+'/state',headers=headers(cookie),allow_redirects=False) as r:
+            if r.status!=200:
+                sys.exit('Không xác nhận được phiên Gateway')
+            state=await r.json(content_type=None)
+            if not state.get('solarEnabled') or set(state.get('mqIds') or [])!=set(ids):
+                sys.exit('Chưa xác nhận được danh sách MQ, giữ nguyên phiên cũ')
+        if cfg!=session():
+            sys.exit('Phiên Gateway đã thay đổi. Vui lòng thử lại.')
+        save_session(dict(cfg,cookie=cookie,ids=ids))
+        print('Đã lưu cấu hình MQ cho',len(ids),'thiết bị. Tải lại Dashboard.')
+
+
+class Solar:
+    def __init__(self):
+        self.reset({})
+
+    def reset(self,cfg):
+        self.cfg=cfg
+        self.rows={}
+        self.note='Đang kết nối MQ'
+        self.sent=-100
+
+    def accept(self,msg,nvt,now):
+        if not isinstance(msg,dict):
+            return
+        if msg.get('error'):
+            self.note='MQ từ chối · Kiểm tra token và ID'
+            return
+        ident=msg.get('id')
+        data=msg.get('payload')
+        if ident not in self.cfg.get('ids',[]) or not isinstance(data,dict):
+            return
+        # Only forward numeric values used by the widget.
+        fields=('charge_power','pv_voltage','pv_current','bat_voltage','bat_current',
+                'output_power','ac_voltage','limiter_power','limmiter_power',
+                'today_kwh','energy_today','limiter_today','limmiter_today')
+        values={k:data[k] for k in fields if type(data.get(k)) in (int,float) and -1e12<data[k]<1e12}
+        if not values:
+            return
+        self.rows[ident]=(now,values)
+        self.note='MQ đang nhận dữ liệu'
+        chargers=[v for v in self.cfg['ids'] if v.startswith('CHG')]
+        if not chargers or now-self.sent<2:
+            return
+        total=0
+        for key in chargers:
+            stamp,row=self.rows.get(key,(-100,{}))
+            if now-stamp>=15 or row.get('charge_power',-1)<0:
+                return
+            total+=row['charge_power']
+        if nvt.connected and nvt.client.publish('nvt/solar',json.dumps({'watts':total}),qos=1).rc==0:
+            self.sent=now
+
+    def snapshot(self,now):
+        rows=[dict(id=k,age=int((now-t)*1000),payload=v) for k,(t,v) in self.rows.items() if now-t<15]
+        return dict(rows=rows,note=self.note if rows or self.note!='MQ đang nhận dữ liệu' else 'MQ mất dữ liệu')
+
+    async def run(self,http,nvt):
+        delay=1
+        while True:
+            try:
+                cfg=session()
+                if cfg!=self.cfg:
+                    self.reset(cfg)
+                    delay=1
+                if not cfg.get('ids') or not cfg.get('cookie'):
+                    await asyncio.sleep(2)
+                    continue
+                async with http.ws_connect(CLOUD.replace('https:','wss:')+'/solar',
+                                           headers=headers(cfg['cookie']),heartbeat=20) as ws:
+                    self.note='MQ · Chờ bản tin'
+                    while True:
+                        msg=await asyncio.wait_for(ws.receive(),25)
+                        if cfg!=session() or msg.type!=WSMsgType.TEXT:
+                            break
+                        data=json.loads(msg.data)
+                        self.accept(data,nvt,time.monotonic())
+                        if self.rows:
+                            delay=1
+            except Exception as exc:
+                self.note='MQ mất kết nối · Đang thử lại'
+                print('MQ:',type(exc).__name__,flush=True)
+            for _ in range(delay):
+                await asyncio.sleep(1)
+                if self.cfg!=session():
+                    break
+            delay=min(30,delay*2)
+
+
 def application(nvt,ip,html):
+    solar=Solar()
     app=web.Application(client_max_size=2**20)
     origin='http://'+ip+':8080'
     common={'Cache-Control':'no-store','X-Frame-Options':'DENY','Referrer-Policy':'no-referrer'}
     async def startup(app):
         nonlocal client
         async with ClientSession(timeout=ClientTimeout(total=25),cookie_jar=DummyCookieJar()) as client:
-            yield
+            task=asyncio.create_task(solar.run(client,nvt))
+            try:
+                yield
+            finally:
+                task.cancel()
+                await asyncio.gather(task,return_exceptions=True)
     client=None
     app.cleanup_ctx.append(startup)
 
@@ -143,31 +291,12 @@ def application(nvt,ip,html):
                 return web.json_response({},status=401,headers=common)
             route=path[4:]
             h=headers(cfg['cookie'])
-            if route=='/solar' and req.method=='GET':
-                if req.headers.get('Origin')!=origin:
-                    raise web.HTTPForbidden()
-                async with client.ws_connect(CLOUD.replace('https:', 'wss:')+route,headers=h,heartbeat=25) as remote:
-                    ws=web.WebSocketResponse(heartbeat=25)
-                    await ws.prepare(req)
-                    async def drain():
-                        async for message in ws:
-                            if message.type==WSMsgType.ERROR:
-                                break
-                        await remote.close()
-                    task=asyncio.create_task(drain())
-                    try:
-                        async for msg in remote:
-                            if ws.closed or session()!=cfg:
-                                break
-                            if msg.type==WSMsgType.TEXT:
-                                await ws.send_str(msg.data)
-                    finally:
-                        task.cancel()
-                        await asyncio.gather(task,return_exceptions=True)
-                        await ws.close()
-                    return ws
             if req.headers.get('X-MQ')!='1':
                 raise web.HTTPForbidden()
+            if req.method=='GET' and route=='/solar':
+                if cfg!=solar.cfg:
+                    return web.json_response(dict(rows=[],note='Đang đổi phiên MQ'),headers=common)
+                return web.json_response(solar.snapshot(time.monotonic()),headers=common)
             if req.method=='GET' and route=='/state':
                 async with client.get(CLOUD+route,headers=h,allow_redirects=False) as r:
                     if r.status!=200:
@@ -262,6 +391,30 @@ if __name__=='__main__':
         web.run_app(application(server,cfg['ip'],html),host=cfg['ip'],port=8080,access_log=None)
     elif os.geteuid():
         sys.exit('Cần sudo')
+    elif len(sys.argv)==3 and sys.argv[1]=='setup':
+        try:
+            current=session()
+            if not current.get('cookie'):
+                asyncio.run(pair(sys.argv[2],False))
+            elif current.get('ip')!=sys.argv[2]:
+                sys.exit('IP hiện tại khác phiên đã lưu. Kiểm tra bằng lan.py status')
+            else:
+                print('Giữ phiên Gateway hiện có.')
+            if not session().get('ids'):
+                asyncio.run(setup_mq())
+            else:
+                print('MQ đã cấu hình. Dùng lan.py mq để thay đổi.')
+        except KeyboardInterrupt:
+            sys.exit('Đã hủy')
+    elif sys.argv[1:]==['mq']:
+        try:
+            asyncio.run(setup_mq())
+        except KeyboardInterrupt:
+            sys.exit('Đã hủy')
+    elif sys.argv[1:]==['status']:
+        cfg=session()
+        print('Gateway đã lưu cho '+cfg['ip'] if cfg else 'Chưa ghép Gateway')
+        print('Thiết bị MQ đã lưu:',len(cfg.get('ids',[])))
     elif len(sys.argv)==3 and sys.argv[1]=='install':
         install_lan(str(uuid.UUID(sys.argv[2])))
     elif len(sys.argv)==3 and sys.argv[1] in ('pair','pair-control'):
