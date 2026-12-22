@@ -112,3 +112,12 @@ Gỡ chế độ LAN và phiên ghép bằng `sudo python3 lan.py remove`. Dịc
 ### Dashboard LAN v1.0.3
 
 Cài lại bằng `sudo python3 lan.py install UUID` sau khi cập nhật mã nguồn. Trình cài tải và kiểm tra SHA256 của hai ảnh MQ Solar từ Worker, lưu trên TX3. Dashboard phục vụ ảnh ban ngày và ban đêm ngay cả khi chưa ghép Gateway. Các cài đặt HTTPS mới cũng có hai đường dẫn ảnh.
+
+
+### Dashboard LAN v1.0.4 · Thu thập Solar trên TX3
+
+Cài bằng lệnh install của lan.py như trên. Chạy `sudo python3 lan.py setup IP-IPAD` trong SSH. Nếu đã có phiên Gateway cho IP này, lệnh giữ nguyên phiên và quyền. Nếu chưa ghép, nhập Gateway Token của Smart Home Control để ghép chỉ xem. Sau đó nhập danh sách Device ID thật theo thứ tự CHG, GTIL 1, GTIL 2 cách nhau bằng dấu phẩy và API Token của MQ Solar Widget. Cả hai token đều hiển thị dạng dấu sao. Ctrl+C dừng bước hiện tại.
+
+Kiểm tra phiên lưu bằng `sudo python3 lan.py status`. Dùng `sudo python3 lan.py mq` để cập nhật riêng MQ. Khi phiên Gateway hết hạn, ghép lại bằng pair rồi cấu hình lại MQ. Mỗi lần pair thay thế phiên cũ. Cookie lưu trên TX3, không gửi cho trình duyệt.
+
+TX3 duy trì WebSocket qua Worker khi đã cấu hình, kể cả khi đóng iPad. Dashboard lấy dữ liệu từ TX3 mỗi 2 giây. Tổng charge_power được gửi qua MQTT nvt/solar khi tất cả CHG có số liệu trong 15 giây gần nhất. GTIL ngoại tuyến không chặn ghi lịch sử. Dịch vụ NVT lưu một mẫu mỗi phút. Có thể xem lịch sử 24 giờ từ trang gốc 8080. Cần Internet và phiên Worker còn hiệu lực.
