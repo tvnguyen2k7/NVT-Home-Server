@@ -12,11 +12,11 @@ class AdminTests(unittest.IsolatedAsyncioTestCase):
         folder=tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         root=Path(folder.name)
-        p=patch.multiple(admin,STATE=root,SESSION=root/'session',CAM=root/'cam',LAN=root/'lan')
+        p=patch.multiple(admin,ARCHIVE=root/'archive',STATE=root,SESSION=root/'session',CAM=root/'cam',LAN=root/'lan')
         p.start()
         self.addCleanup(p.stop)
         admin.LAN.write_bytes(Path(__file__).with_name('lan.py').read_bytes())
-        admin.CAM.write_text(json.dumps({'paths':{'c1c':{'source':'rtsp://192.168.1.20/stream'}}}))
+        admin.CAM.write_text(json.dumps({'authInternalUsers':[{'user':'admin','permissions':[]}],'paths':{'c1c':{'source':'rtsp://192.168.1.20/stream'}}}))
         admin.SESSION.write_text(json.dumps(dict(cookie='session=private',ip='192.168.1.6',control=True)))
         self.a=admin
         self.pw='local-testing-pass'
@@ -60,8 +60,60 @@ class AdminTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_check(self):
         new=self.a.LAN.read_bytes().replace(self.a.tag(self.a.LAN.read_bytes()).encode(),b'99.9.9')
-        with patch('admin.latest',return_value=('f'*40,new)),patch('admin.install_changes') as change:
+        with patch('admin.latest',return_value=('f'*40,new)),patch('admin.install_changes') as change,patch('admin.runtime_files',return_value={self.a.LAN:new,self.a.ROOT/'dashboard.py':b'demo'}),patch('admin.read',side_effect=lambda p:b'demo' if p.name=='dashboard.py' else p.read_bytes()):
             self.assertTrue((await (await self.post('check')).json())['newer'])
             self.assertEqual((await self.post('update',sha='e'*40)).status,409)
             change.assert_not_called()
             self.assertEqual((await self.post('update',sha='f'*40)).status,200)
+
+    async def test_monitor(self):
+        a=self.a
+        with patch('admin.overview',return_value={}),patch('admin.service_status',return_value={'nvt':'active'}):
+            status=await (await self.post('status')).json()
+            self.assertEqual(len(status['archives']),1)
+            self.assertEqual(len(status['history']),1)
+            ticket=status['ticket']
+            self.assertEqual((await self.post('status',password='',ticket=ticket)).status,200)
+            self.assertEqual((await self.post('restart',name='nvt',password='',ticket=ticket)).status,401)
+            self.assertNotIn('session=private',str(status))
+            self.assertEqual(a.local_data(status['archives'][0]),a.snapshot())
+            self.assertNotIn(b'session=private',(a.ARCHIVE/status['archives'][0]).read_bytes())
+
+    async def test_cameras(self):
+        a=self.a
+        with patch('admin.restart'):
+            r=await self.post('camera',camera='cam2',source='rtsp://192.168.1.33/live')
+            self.assertEqual(r.status,200)
+            self.assertEqual(a.cameras()['c1c'],'rtsp://192.168.1.20/stream')
+            self.assertTrue(a.obj(a.CAM)['paths']['cam2']['sourceOnDemand'])
+            self.assertEqual((await self.post('camera',camera='cam3',source='rtsp://example.org/live')).status,400)
+            self.assertEqual((await self.post('camera',camera='cam2',remove=True)).status,200)
+            self.assertEqual(list(a.cameras()),['c1c'])
+
+    async def test_metrics(self):
+        p,_=self.a.metrics(None)
+        _,row=self.a.metrics((p[0]-100,p[1]-70))
+        self.assertTrue(0<=row[1]<=100 and 0<row[2]<=100)
+
+    async def test_pairing(self):
+        a=self.a
+        from aiohttp.test_utils import TestServer
+        app=a.web.Application()
+        async def worker(request):
+            if request.path=='/state':
+                self.assertIn('key=mock',request.headers['Cookie'])
+                return a.web.json_response(dict(devices=[],solarEnabled=True,mqIds=['CHG1']))
+            r=a.web.json_response({})
+            r.set_cookie('key','mock')
+            return r
+        app.router.add_route('*','/{path}',worker)
+        async with TestServer(app) as server:
+            with patch.object(a,'WORKER',str(server.make_url('/')).rstrip('/')):
+                r=await self.post('configure',gateway='test',mq='test',ids='CHG1',control=False,ipad='192.168.1.7')
+                self.assertEqual(r.status,200)
+                saved=a.obj(a.SESSION)
+                self.assertEqual(saved['ids'],['CHG1'])
+                self.assertFalse(saved['control'])
+                r=await self.post('configure',gateway='test',mq='test',ids='CHG2',control=True,ipad='192.168.1.8')
+                self.assertEqual(r.status,400)
+                self.assertEqual(a.obj(a.SESSION),saved)
