@@ -36,6 +36,20 @@ class LanTests(unittest.IsolatedAsyncioTestCase):
         r=await self.c.post('/lan/command',headers=dict(self.h,Origin='https://example.org'))
         self.assertEqual(r.status,403)
 
+    async def test_house_images(self):
+        from pathlib import Path
+        import tempfile
+        import lan
+        with tempfile.TemporaryDirectory() as folder, patch.object(lan,'ROOT',Path(folder)):
+            for name in ('mq-day.png','mq-night.png'):
+                (Path(folder)/name).write_bytes(b'image')
+                url='/'+name+'?v=1.0.0'
+                r=await self.c.get(url)
+                self.assertEqual(r.status,401)
+                r=await self.c.get(url,headers=self.h)
+                self.assertEqual(r.content_type,'image/png')
+                self.assertEqual(await r.read(), b'image')
+
 
 class MaskedTokenTests(unittest.TestCase):
     def test_terminal(self):
