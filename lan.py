@@ -57,7 +57,7 @@ def page(html):
     html=html.replace("function send(d,c,value){","function send(d,c,value){if(!state.lanControl)return msg('Điều khiển đang tắt trên HTTP');")
     html=html.replace("b.disabled=!!test||demo||!a", "b.disabled=!state.lanControl||!!test||demo||!a")
     html=html.replace("b.textContent=test||demo?", "b.textContent=!state.lanControl?'Chỉ xem':test||demo?")
-    html=html.replace('v1.0.1 · Camera','v1.0.7 · Camera')
+    html=html.replace('v1.0.1 · Camera','v1.0.8 · Camera')
     html=html.replace('</style>','''
 #cards button[data-a],#openGate{touch-action:manipulation}
 #cards button[data-a]:active,#openGate:active{transform:scale(.94);filter:brightness(1.45)}
@@ -314,7 +314,7 @@ class Solar:
                             break
                         data=json.loads(msg.data)
                         self.accept(data,nvt,time.monotonic())
-                        if self.rows:
+                        if self.snapshot(time.monotonic())['rows']:
                             delay=1
             except Exception as exc:
                 self.note='MQ mất kết nối · Đang thử lại'
@@ -328,6 +328,124 @@ class Solar:
                 if changed:
                     break
             delay=min(30,delay*2)
+
+
+LAN_UNIT="""[Unit]
+Wants=nvt-wifi.service
+[Service]
+ExecStart=
+ExecStart=/usr/bin/python3 /opt/nvt/lan.py serve
+NotifyAccess=main
+WatchdogSec=60s
+WatchdogSignal=SIGKILL
+LogRateLimitIntervalSec=60s
+LogRateLimitBurst=20
+"""
+WIFI_UNIT="""[Unit]
+Description=NVT wlan0 reconnect
+PartOf=nvt.service
+After=network.target
+[Service]
+ExecStart=/usr/bin/python3 -I /opt/nvt/wifi_guard.py
+Restart=on-failure
+RestartSec=30
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_UNIX
+"""
+WIFI_SCRIPT="""import subprocess,time
+from pathlib import Path
+
+def run(*args):
+    try:
+        return subprocess.run(['wpa_cli','-i','wlan0',*args],capture_output=True,
+                              text=True,timeout=4,check=True).stdout.splitlines()
+    except (OSError,subprocess.SubprocessError,UnicodeError):
+        return []
+
+def disconnected():
+    try:
+        return Path('/sys/class/net/wlan0/carrier').read_text().strip()=='0'
+    except OSError:
+        return False
+
+def check(count):
+    if not disconnected():
+        return 0
+    if count<3:
+        return count+1
+    if 'wpa_state=DISCONNECTED' in run('status') and disconnected():
+        run('reconnect')
+    return 0
+
+if __name__=='__main__':
+    count=0
+    while True:
+        count=check(count)
+        time.sleep(15)
+"""
+WIFI_PATH=Path('/etc/systemd/system/nvt-wifi.service')
+
+
+def heartbeat():
+    import socket
+    path=os.getenv('NOTIFY_SOCKET')
+    if path:
+        with socket.socket(socket.AF_UNIX,socket.SOCK_DGRAM) as sock:
+            sock.settimeout(.5)
+            sock.sendto(b'WATCHDOG=1',('\0'+path[1:]) if path.startswith('@') else path)
+
+
+def wireless():
+    try:
+        up=Path('/sys/class/net/wlan0/carrier').read_text().strip()=='1'
+    except OSError:
+        return None,None
+    if up:
+        try:
+            for row in Path('/proc/net/wireless').read_text().splitlines():
+                fields=row.split()
+                if fields and fields[0]=='wlan0:':
+                    signal=int(float(fields[3]))
+                    if -120<=signal<0:
+                        return up,signal
+        except (OSError,ValueError,IndexError):
+            pass
+    return up,None
+
+
+class Monitor:
+    def __init__(self):
+        self.states={}
+        self.events=[]
+        self.wifi=(None,None)
+
+    def track(self,name,ok):
+        if ok is None:
+            self.states.pop(name,None)
+            return
+        prior=self.states.get(name)
+        self.states[name]=ok
+        if prior!=ok and (prior is not None or not ok):
+            self.events.insert(0,[int(time.time()),name,ok])
+            del self.events[32:]
+
+    async def watch(self,nvt,solar,task):
+        while True:
+            if task.done():
+                return  # Stop notifying systemd if the collector dies.
+            heartbeat()
+            self.wifi=wireless()
+            self.track('Wi-Fi',self.wifi[0])
+            self.track('MQTT',getattr(nvt,'connected',None))
+            if hasattr(nvt,'preview'):
+                cam=nvt.preview.stats()
+                self.track('Camera',bool(cam['fps_5s']) if cam['active'] else None)
+            self.track('MQ Solar',bool(solar.snapshot(time.monotonic())['rows']) if solar.cfg.get('ids') else None)
+            await asyncio.sleep(5)
 
 
 def health(nvt,solar,started,gateway):
@@ -368,7 +486,7 @@ section{padding:19px;background:#142d41;border-radius:16px;line-height:1.6}stron
 .warn strong,#err{color:#ffca76}@media(max-width:580px){main{grid-template-columns:1fr}}
 </style><a href="/dashboard">Dashboard ↗</a><b>NVT / TX3 MINI</b>
 <h1>Trạng thái máy chủ</h1><small id="stamp">Đang đọc dữ liệu…</small>
-<div id="err" role="alert"></div><main id="cards"></main>
+<div id="err" role="alert"></div><main id="cards"></main><section><b>Sự cố và phục hồi · RAM</b><div id="events"></div></section>
 <p>Gateway ghi nhận các lần Dashboard đọc trạng thái. Khi iPad ngủ, số giây có thể tăng.</p>
 <script>
 function el(k){return document.getElementById(k)}
@@ -387,7 +505,11 @@ function show(s){
  card('Công suất tổng qua MQTT',s.solar_age==null?'Chưa có mẫu':s.solar_age+' giây trước','Cần đủ dữ liệu từ các MPPT',s.solar_age==null||s.solar_age>=15)
  card('Gateway · Lần đọc thành công',g==null?'Chưa ghi nhận':g+' giây trước','Lần hỏi gần nhất · '+(s.gateway_status||'Chưa hỏi'),!!s.gateway_status&&s.gateway_status!=='HTTP 200')
  card('Camera · Xem nhanh',c.active?c.fps_5s+' fps':'Đang nghỉ',c.active?'Tuổi ảnh · '+fmt(c.jpeg_age_ms,' ms'):'Mở camera để đo tốc độ',c.active&&!c.fps_5s)
- el('stamp').textContent='v1.0.7 · Cập nhật lúc '+new Date().toLocaleTimeString();el('err').textContent=''
+ card('Wi-Fi · wlan0',s.wifi[0]==null?'Không đọc được':s.wifi[0]?'Đã kết nối':'Mất liên kết',s.wifi[1]==null?'Chưa có số đo tín hiệu':s.wifi[1]+' dBm',s.wifi[0]===false)
+ card('Watchdog · NVT',s.watchdog?'Đã cấu hình':'Chưa bật','Giới hạn 60 giây',!s.watchdog)
+ el('events').textContent=s.events.length?'':'Chưa có sự cố từ lúc khởi động dịch vụ'
+ s.events.forEach(function(e){var row=document.createElement('div');row.textContent=new Date(e[0]*1000).toLocaleString()+' · '+e[1]+(e[2]?' · Đã phục hồi':' · Gián đoạn');el('events').appendChild(row)})
+ el('stamp').textContent='v1.0.8 · Cập nhật lúc '+new Date().toLocaleTimeString();el('err').textContent=''
 }
 var busy=false;
 function read(){
@@ -403,6 +525,7 @@ read();setInterval(read,5000);document.addEventListener('visibilitychange',read)
 def application(nvt,ip,html):
     started=time.monotonic()
     gateway=[None,None]
+    monitor=Monitor()
     solar=Solar()
     app=web.Application(client_max_size=2**20)
     origin='http://'+ip+':8080'
@@ -411,11 +534,13 @@ def application(nvt,ip,html):
         nonlocal client
         async with ClientSession(timeout=ClientTimeout(total=25),cookie_jar=DummyCookieJar()) as client:
             task=asyncio.create_task(solar.run(client,nvt))
+            watcher=asyncio.create_task(monitor.watch(nvt,solar,task))
             try:
                 yield
             finally:
+                watcher.cancel()
                 task.cancel()
-                await asyncio.gather(task,return_exceptions=True)
+                await asyncio.gather(task,watcher,return_exceptions=True)
     client=None
     app.cleanup_ctx.append(startup)
 
@@ -430,7 +555,9 @@ def application(nvt,ip,html):
         if path in ('/health','/api/health') and req.method=='GET':
             if path=='/health':
                 return web.Response(text=HEALTH,content_type='text/html',headers=common)
-            return web.json_response(health(nvt,solar,started,gateway),headers=common)
+            report=health(nvt,solar,started,gateway)
+            report.update(wifi=monitor.wifi,events=monitor.events,watchdog=bool(os.getenv('WATCHDOG_USEC')))
+            return web.json_response(report,headers=common)
         if path in mq_house.IMAGES and req.method in ('GET','HEAD'):
             return mq_house.image_response(ROOT,path)
         if path in ('/dashboard','/dashboard/'):
@@ -451,13 +578,16 @@ def application(nvt,ip,html):
                 try:
                     async with client.get(CLOUD+route,headers=h,allow_redirects=False) as r:
                         if r.status!=200:
+                            monitor.track('Gateway',False)
                             gateway[1]="HTTP "+str(r.status)
                             return web.json_response({},status=r.status,headers=common)
                         data=await r.json(content_type=None)
+                        monitor.track('Gateway',True)
                         gateway[:]=[time.monotonic(),"HTTP 200"]
                         data['lanControl']=cfg.get('control',False)
                         return web.json_response(data,headers=common)
                 except (asyncio.TimeoutError,OSError,ValueError,ClientError):
+                    monitor.track('Gateway',False)
                     gateway[1]="Lỗi kết nối hoặc dữ liệu"
                     return web.json_response({},status=502,headers=common)
             if req.method!='POST' or req.headers.get('Origin')!=origin:
@@ -509,10 +639,13 @@ def install_lan(uuid):
     unit.mkdir(exist_ok=True)
     override=unit/'90-lan.conf'
     dest=ROOT/'lan.py'
-    old={p:p.read_bytes() if p.exists() else None for p in [override,dest]}
+    helper=ROOT/'wifi_guard.py'
+    old={p:p.read_bytes() if p.exists() else None for p in [override,dest,helper,WIFI_PATH]}
     try:
         install.write(dest,Path(__file__).read_bytes(),0o644)
-        install.write(override,'[Service]\nExecStart=\nExecStart=/usr/bin/python3 /opt/nvt/lan.py serve\n',0o644)
+        install.write(helper,WIFI_SCRIPT,0o644)
+        install.write(WIFI_PATH,WIFI_UNIT,0o644)
+        install.write(override,LAN_UNIT,0o644)
         install.run('systemctl','daemon-reload')
         install.run('systemctl','restart','nvt')
         time.sleep(4)
@@ -525,6 +658,8 @@ def install_lan(uuid):
             raise RuntimeError('Dashboard chưa sẵn sàng')
         print('http://'+ip+':8080/dashboard')
     except BaseException:
+        if old[WIFI_PATH] is None and WIFI_PATH.exists():
+            os.spawnlp(os.P_WAIT,'systemctl','systemctl','stop','nvt-wifi.service')
         for p,content in old.items():
             if content is None:
                 p.unlink(missing_ok=True)
@@ -580,6 +715,10 @@ if __name__=='__main__':
             sys.exit('Đã hủy ghép Gateway.')
     elif sys.argv[1:]==['remove']:
         import install
+        if WIFI_PATH.exists():
+            install.run('systemctl','stop','nvt-wifi.service')
+            WIFI_PATH.unlink()
+            (ROOT/'wifi_guard.py').unlink(missing_ok=True)
         Path('/etc/systemd/system/nvt.service.d/90-lan.conf').unlink(missing_ok=True)
         SESSION.unlink(missing_ok=True)
         install.run('systemctl','daemon-reload')
