@@ -19,7 +19,7 @@ section{padding:22px;background:#152d40;margin:16px 0;border-radius:18px}
 b,a{color:#70e5ce}strong{font-size:36px}button,a{display:inline-block;padding:12px;margin:4px;border:0;border-radius:12px;background:#234761;font:inherit;color:white}
 button{background:#70e5ce;color:#092336}video,#jpg{width:100%;max-height:55vh;object-fit:contain}small{color:#a5bfd2}
 </style>
-<small>TX3 MINI &nbsp; / &nbsp; v0.2.3</small><h1>NVT Home Server</h1>
+<small>TX3 MINI &nbsp; / &nbsp; v0.2.4</small><h1>NVT Home Server</h1>
 <b id="status">Đang kết nối…</b>
 <section><small>CÔNG SUẤT SOLAR</small><p><strong id="watts">—</strong></p>
 <span id="age"></span> · <a href="/api/history">Lịch sử 24 giờ</a></section>
@@ -53,7 +53,7 @@ function nextFrame(){
   clearTimeout(watch);pending=null;
   jpg.getContext('2d').drawImage(image,0,0);
   el('hint').textContent=Date.now()-start>650?'Mạng chậm':'';
-  refresh=setTimeout(nextFrame,Math.max(0,115-(Date.now()-start)))
+  refresh=setTimeout(nextFrame,Math.max(0,98-(Date.now()-start)))
  };
  watch=setTimeout(failed,2500);
  image.src='/camera.jpg?t='+start
@@ -158,6 +158,8 @@ class Preview:
         self.encoded = 0
         self.times = []
         self.skipped = 0
+        self.source = 'idle'
+        self.resolution = None
         from collections import deque
         self.decoded_times = deque(maxlen=300)
 
@@ -171,23 +173,44 @@ class Preview:
             return dict(decoded_fps_5s=sum(now-t < 5 for t in self.decoded_times.copy())/5,
                         max_gap_ms=round(1000*max(gaps)) if gaps else None,
                         fps_5s=sum(now-t < 5 for t in self.times)/5, active=self.running, encoded=self.encoded, retries=self.retries,
-                        skipped=self.skipped, mode="classic",
+                        skipped=self.skipped, mode=self.source, input_size=self.resolution,
                         jpeg_age_ms=round(1000*(time.monotonic()-self.latest[0])) if self.latest else None,
                         drift_ms=self.delay if self.running else None)
 
     def frames(self):
+        from urllib.parse import urlsplit
+        cfg = json.loads((Path(os.environ['CREDENTIALS_DIRECTORY'])/'camera').read_text())
+        main = cfg['paths']['c1c']['source']
+        base = urlsplit(main)
+        candidates = [('sub-102', '/Streaming/Channels/102'),
+                      ('sub-h264', '/h264/ch1/sub/av_stream'), ('main', None)]
+        for name, path in candidates:
+            url = base._replace(path=path, query='', fragment='').geturl() if path else main
+            self.source, self.resolution = name, None
+            received = False
+            try:
+                for data in self.read_source(url, bool(path)):
+                    received = True
+                    yield data
+            except Exception as exc:
+                if received or not path:
+                    raise
+                print('Preview:', name, type(exc).__name__, flush=True)
+            if received or time.monotonic() >= self.until:
+                return
+
+    def read_source(self, url, sub):
         import av
         from fractions import Fraction
         av.logging.set_level(av.logging.PANIC)
-        cfg = json.loads((Path(os.environ['CREDENTIALS_DIRECTORY'])/'camera').read_text())
-        url = cfg['paths']['c1c']['source']
+        fps = 10 if sub else 8
         with av.open(url, options={'rtsp_transport':'tcp', 'analyzeduration':'500000'},
                      timeout=(6, 3)) as video:
             video.streams.video[0].thread_count = 2
             encoder = av.CodecContext.create('mjpeg', 'w')
             encoder.width, encoder.height = 768, 432
             encoder.pix_fmt = 'yuvj420p'
-            encoder.time_base = Fraction(1, 8)
+            encoder.time_base = Fraction(1, fps)
             encoder.qmin, encoder.qmax = 4, 5
             encoder.thread_count = 1
             baseline = previous = None
@@ -198,6 +221,8 @@ class Preview:
                 now = time.monotonic()
                 if now >= self.until:
                     return
+                if self.resolution is None:
+                    self.resolution = f'{frame.width}x{frame.height}'
                 pts = frame.time
                 if pts is not None:
                     offset = now - pts
@@ -210,9 +235,9 @@ class Preview:
                 if now < due:
                     self.skipped += 1
                     continue
-                due = due + .125 if now - due < .06 else now + .125
+                due = now + .055 if sub else (due + .125 if now - due < .06 else now + .125)
                 scaled = frame.reformat(width=768, height=432, format='yuvj420p', interpolation='FAST_BILINEAR')
-                scaled.time_base = Fraction(1, 8)
+                scaled.time_base = Fraction(1, fps)
                 scaled.pts = seq
                 seq += 1
                 for packet in encoder.encode(scaled):
@@ -233,13 +258,14 @@ class Preview:
             with self.cv:
                 if time.monotonic() >= self.until:
                     self.latest = None
+                    self.source = "idle"
                     self.running = False
                     return
             try:
                 for data in self.frames():
                     with self.cv:
                         self.encoded += 1
-                        self.times = self.times[-49:] + [time.monotonic()]
+                        self.times = self.times[-79:] + [time.monotonic()]
                         self.latest = (time.monotonic(), data)
                         self.cv.notify_all()
             except Exception as exc:
