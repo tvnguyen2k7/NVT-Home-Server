@@ -82,6 +82,7 @@ def write(path, data, mode=0o600):
 
 
 def service(name, command, after):
+    camera = 'LoadCredential=camera:/opt/nvt/nvt-camera.json' if name == 'nvt' else ''
     write(Path('/etc/systemd/system', name+'.service'), f"""[Unit]
 Description=NVT {name}
 Wants=network-online.target
@@ -92,6 +93,7 @@ DynamicUser=yes
 StateDirectory={name}
 WorkingDirectory=/opt/nvt
 LoadCredential=config:/opt/nvt/{name}.json
+{camera}
 ExecStart={command}
 Restart=always
 RestartSec=8
@@ -168,6 +170,37 @@ def tune_hls(restore=False):
     print('Đã khôi phục HLS' if restore else 'Đã bật HLS liên tục, đoạn tối thiểu 500 ms')
 
 
+def upgrade_preview():
+    import time
+    if os.geteuid():
+        sys.exit('Cần sudo')
+    unit = Path('/etc/systemd/system/nvt.service')
+    app = HOME/'server.py'
+    old = app.read_bytes(), unit.read_bytes()
+    for name in ('nvt.json','nvt-camera.json'):
+        if not (HOME/name).is_file():
+            sys.exit('Thiếu cấu hình NVT')
+    code = Path(__file__).with_name('server.py').read_bytes()
+    compile(code, 'server.py', 'exec')
+    run('apt-get','update')
+    run('apt-get','install','-y','--no-install-recommends','python3-av','python3-pil')
+    run('/usr/bin/python3','-c','import av, PIL.Image, waitress, paho.mqtt.client')
+    try:
+        write(app, code, 0o644)
+        service('nvt','/usr/bin/python3 /opt/nvt/server.py','mosquitto.service')
+        run('systemctl','daemon-reload')
+        run('systemctl','restart','nvt')
+        time.sleep(5)
+        run('systemctl','is-active','nvt')
+    except (OSError, subprocess.CalledProcessError, KeyboardInterrupt):
+        write(app, old[0], 0o644)
+        write(unit, old[1], 0o644)
+        run('systemctl','daemon-reload')
+        run('systemctl','restart','nvt')
+        sys.exit('Đã khôi phục dịch vụ NVT cũ')
+    print('NVT v0.2.0 • Mở trang 8080 và chọn Xem MJPEG')
+
+
 def install():
     if os.geteuid() or int(output('systemctl','--version').split()[1]) < 252:
         sys.exit('Cần sudo và systemd >= 252')
@@ -185,7 +218,7 @@ def install():
     if Path('/etc/mosquitto/mosquitto.conf').exists() and not broker.exists():
         sys.exit('Máy đã có Mosquitto riêng. Dừng để giữ cấu hình cũ.')
     run('apt-get','update')
-    run('apt-get','install','-y','mosquitto','mosquitto-clients','python3-waitress','python3-paho-mqtt')
+    run('apt-get','install','-y','mosquitto','mosquitto-clients','python3-waitress','python3-paho-mqtt','python3-av','python3-pil')
     HOME.mkdir(exist_ok=True, mode=0o755)
     write(broker, 'listener 1883 127.0.0.1\nallow_anonymous true\nmessage_size_limit 16384\n', 0o644)
     write(HOME/'mediamtx', binary, 0o755)
@@ -217,11 +250,15 @@ if __name__ == '__main__':
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--tune-hls', action='store_true')
     mode.add_argument('--restore-hls', action='store_true')
+    mode.add_argument('--upgrade-preview', action='store_true')
     mode.add_argument('--install', action='store_true')
     parser.add_argument('--usb-root-uuid', type=uuid.UUID, help='UUID ext4 của phân vùng 2 trên đầu đọc USB')
     args = parser.parse_args()
     check(str(args.usb_root_uuid) if args.usb_root_uuid else None)
     if args.tune_hls or args.restore_hls:
         tune_hls(args.restore_hls)
+    if args.upgrade_preview:
+        upgrade_preview()
     if args.install:
         install()
+
