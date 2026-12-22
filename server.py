@@ -17,14 +17,14 @@ PAGE = """<!doctype html><html lang="vi"><meta charset=utf-8>
 body{margin:auto;max-width:820px;background:#0b1926;color:#edf6ff;font:17px system-ui;padding:5vw}
 section{padding:22px;background:#152d40;margin:16px 0;border-radius:18px}
 b,a{color:#70e5ce}strong{font-size:36px}button,a{display:inline-block;padding:12px;margin:4px;border:0;border-radius:12px;background:#234761;font:inherit;color:white}
-button{background:#70e5ce;color:#092336}video,#jpg{width:100%;max-height:55vh}small{color:#a5bfd2}
+button{background:#70e5ce;color:#092336}video,#jpg{width:100%;max-height:55vh;object-fit:contain}small{color:#a5bfd2}
 </style>
-<small>TX3 MINI &nbsp; / &nbsp; v0.2.0</small><h1>NVT Home Server</h1>
+<small>TX3 MINI &nbsp; / &nbsp; v0.2.1</small><h1>NVT Home Server</h1>
 <b id="status">Đang kết nối…</b>
 <section><small>CÔNG SUẤT SOLAR</small><p><strong id="watts">—</strong></p>
 <span id="age"></span> · <a href="/api/history">Lịch sử 24 giờ</a></section>
 <section><small>EZVIZ C1C</small><h2 id="bell">Camera cổng</h2>
-<img id="jpg" hidden alt="Đang kết nối camera…"><video controls muted playsinline id="cam" hidden></video>
+<canvas id="jpg" width="768" height="432" hidden></canvas><div id="hint" role="status"></div><video controls muted playsinline id="cam" hidden></video>
 <button onclick="fast()">Xem MJPEG</button><button onclick="play()">Xem HLS</button><button onclick="stopCam()">Đóng</button>
 <a id="hls">Đăng nhập HLS ↗</a><a id="rtc">WebRTC ↗</a><p><label><input type=checkbox id="auto"> Mở camera 30 giây khi có chuông</label></p></section>
 <script>
@@ -32,17 +32,36 @@ function el(id){return document.getElementById(id)}
 var cam=el('cam'),last=0,timer;
 el('hls').href='http://'+location.hostname+':8888/c1c/';
 el('rtc').href='http://'+location.hostname+':8889/c1c/';
-var jpg=el('jpg'),refresh;
-function reloadJpg(){
- clearTimeout(refresh);
- if(jpg.hidden)return;
- jpg.src='/camera.mjpg?t='+Date.now();
- refresh=setTimeout(reloadJpg,60000)
+var jpg=el('jpg'),refresh,pending,watch;
+function cancelFrame(){
+ clearTimeout(refresh);clearTimeout(watch);
+ if(pending){pending.onload=pending.onerror=null;pending.removeAttribute('src');pending=null}
 }
-jpg.onerror=function(){clearTimeout(refresh);if(!jpg.hidden)refresh=setTimeout(reloadJpg,3000)};
-function fast(){stopCam();jpg.hidden=false;reloadJpg()}
+function nextFrame(){
+ if(jpg.hidden||document.hidden)return;
+ var image=new Image(),start=Date.now();
+ pending=image;
+ function failed(){
+  if(pending!==image)return;
+  cancelFrame();
+  el('hint').textContent='Đang chờ hình mới…';
+  refresh=setTimeout(nextFrame,350)
+ }
+ image.onerror=failed;
+ image.onload=function(){
+  if(pending!==image)return;
+  clearTimeout(watch);pending=null;
+  jpg.getContext('2d').drawImage(image,0,0);
+  el('hint').textContent='';
+  refresh=setTimeout(nextFrame,Math.max(0,115-(Date.now()-start)))
+ };
+ watch=setTimeout(failed,2500);
+ image.src='/camera.jpg?t='+start
+}
+document.addEventListener('visibilitychange',function(){cancelFrame();nextFrame()});
+function fast(){stopCam();jpg.hidden=false;el('hint').textContent='Đang mở camera…';nextFrame()}
 function play(){stopCam();cam.hidden=false;cam.src='http://'+location.hostname+':8888/c1c/index.m3u8';cam.play().catch(function(){el('bell').textContent='Hãy mở HLS trực tiếp để đăng nhập hoặc dùng WebRTC'})}
-function stopCam(){clearTimeout(timer);clearTimeout(refresh);jpg.hidden=true;jpg.removeAttribute("src");cam.pause();cam.removeAttribute('src');cam.load();cam.hidden=true}
+function stopCam(){clearTimeout(timer);cancelFrame();jpg.hidden=true;jpg.getContext('2d').clearRect(0,0,768,432);el('hint').textContent='';cam.pause();cam.removeAttribute('src');cam.load();cam.hidden=true}
 el('auto').checked=localStorage.auto==='1';
 el('auto').onchange=function(){localStorage.auto=this.checked?'1':'0'};
 function poll(){fetch('/api/status').then(function(r){return r.json()}).then(function(s){
@@ -136,24 +155,44 @@ class Preview:
 
     def frames(self):
         import av
-        import io
+        from fractions import Fraction
         av.logging.set_level(av.logging.PANIC)
         cfg = json.loads((Path(os.environ['CREDENTIALS_DIRECTORY'])/'camera').read_text())
         url = cfg['paths']['c1c']['source']
         with av.open(url, options={'rtsp_transport':'tcp', 'analyzeduration':'500000'},
-                     timeout=(8, 6)) as video:
+                     timeout=(6, 3)) as video:
             video.streams.video[0].thread_count = 2
+            encoder = av.CodecContext.create('mjpeg', 'w')
+            encoder.width, encoder.height = 768, 432
+            encoder.pix_fmt = 'yuvj420p'
+            encoder.time_base = Fraction(1, 8)
+            encoder.qmin, encoder.qmax = 4, 5
+            encoder.thread_count = 1
             due = 0
+            seq = 0
             for frame in video.decode(video=0):
                 now = time.monotonic()
                 if now >= self.until:
                     return
                 if now < due:
                     continue
-                due = now + .19
-                buf = io.BytesIO()
-                frame.reformat(width=640, height=360, format='rgb24').to_image().save(buf, 'JPEG', quality=70)
-                yield buf.getvalue()
+                due = due + .125 if now - due < .06 else now + .125
+                scaled = frame.reformat(width=768, height=432, format='yuvj420p', interpolation='FAST_BILINEAR')
+                scaled.time_base = Fraction(1, 8)
+                scaled.pts = seq
+                seq += 1
+                for packet in encoder.encode(scaled):
+                    yield bytes(packet)
+
+    def snapshot(self):
+        with self.cv:
+            self.until = time.monotonic() + 5
+            if not self.running:
+                threading.Thread(target=self.produce, daemon=True).start()
+                self.running = True
+            if self.latest and time.monotonic() - self.latest[0] < 1:
+                return self.latest[1]
+            return None
 
     def produce(self):
         while True:
@@ -205,6 +244,14 @@ def app(env, start):
     path = env['PATH_INFO']
     now = int(time.time())
     mime = 'application/json'
+    if path == '/camera.jpg' and env['REQUEST_METHOD']=='GET':
+        data = preview.snapshot()
+        headers.append(('Cross-Origin-Resource-Policy','same-origin'))
+        if data is None:
+            start('503 Service Unavailable', headers)
+            return [b'Waiting for camera']
+        start('200 OK', headers+[('Content-Type','image/jpeg')])
+        return [data]
     if path == '/camera.mjpg' and env['REQUEST_METHOD']=='GET':
         if not preview.slots.acquire(blocking=False):
             start('503 Service Unavailable', headers)
@@ -254,4 +301,3 @@ if __name__ == '__main__':
     init()
     client = mqtt_start()
     serve(app, host=cfg['ip'], port=8080, threads=6, outbuf_high_watermark=131072, outbuf_overflow=524288, max_request_body_size=4096)
-
