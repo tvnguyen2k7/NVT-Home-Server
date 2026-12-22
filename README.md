@@ -1,4 +1,4 @@
-# NVT Home Server · 0.2.1 thử nghiệm
+# NVT Home Server · 0.2.2 thử nghiệm
 
 Bộ cài dịch vụ cho Linux ARM64 đã chạy trên microSD. Chưa thử trên TX3 Mini thật. Không kèm firmware, image, DTB hoặc công cụ ghi eMMC.
 
@@ -67,3 +67,10 @@ systemd bật dịch vụ khi Linux đã boot. Thử tắt máy đúng cách r�
 Trên máy đã cài từ đầu đọc USB, chạy `sudo python3 install.py --upgrade-preview --usb-root-uuid UUID` với UUID ext4 của phân vùng gốc. Giữ nguyên các tệp JSON. Dịch vụ nvt đọc thêm cấu hình camera qua systemd và dùng PyAV cùng Pillow. Mở trang 8080 và chọn Xem MJPEG. Từ v0.2.1, nút Xem MJPEG dùng /camera.jpg có xác thực để lấy từng ảnh mới, 768×432, mục tiêu 8 hình/giây, không âm thanh. Trình duyệt chỉ gửi yêu cầu tiếp khi đã vẽ ảnh trước hoặc hết thời gian chờ. Trang tạm dừng lấy ảnh khi ẩn và tự thử lại khi mất tín hiệu. Chuông vẫn mở camera 30 giây nếu bật tùy chọn. Luồng /camera.mjpg cũ vẫn dùng được cho tối đa hai kết nối đồng thời.
 
 Các lượt xem dùng chung một kết nối RTSP bổ sung tới C1C. Khi không còn người xem, bộ giải mã dừng sau vài giây. Kiểm tra tải bằng htop và so thời gian với EZVIZ. Nếu camera giới hạn kết nối hoặc TX3 giải mã không kịp, đóng MJPEG và chọn HLS.
+
+
+### v0.2.2
+
+TX3 đọc RTSP và nén JPEG trên hai luồng xử lý riêng. Bộ nén lấy khung mới nhất, bỏ các khung trung gian và giữ kết nối thêm 15 giây sau yêu cầu cuối. Khi không nhận được khung nào trước lúc ngắt, lần thử kế tiếp dùng thông số mở RTSP cũ.
+
+Mở /api/preview sau khi xem ít nhất 10 giây. fps_5s là tốc độ tạo JPEG trung bình trong 5 giây. skipped tính cả khung chủ động bỏ khi chuyển từ 20 xuống 8 hình/giây. retries đếm lần thử lại. jpeg_age_ms là tuổi ảnh trên máy chủ tính từ khi nén xong. drift_ms đo mức trễ tăng thêm theo thời gian video so với thời điểm tốt nhất trong cùng phiên. Số này không đo độ trễ tuyệt đối từ camera đến iPad. fallback cho biết có đang dùng cấu hình mở RTSP dự phòng hay không.
