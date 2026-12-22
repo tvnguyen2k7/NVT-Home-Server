@@ -159,12 +159,44 @@ def service_status():
     except (OSError,subprocess.TimeoutExpired):
         return {}
 
+def check_clients(clients,primary):
+    if not isinstance(clients,dict) or len(clients)>16 or primary in clients:
+        raise ValueError
+    for address,role in clients.items():
+        if not private(address) or role not in ('view','control'):
+            raise ValueError
+
+
+def update_access(request,server_ip):
+    cfg=obj(SESSION)
+    address=request['address']
+    role=request['role']
+    if (not cfg.get('cookie') or not isinstance(address,str) or
+        not private(address) or address in (cfg['ip'],server_ip)):
+        raise ValueError
+    clients=dict(cfg.get('clients',{}))
+    if request.get('previous')!=clients.get(address):
+        raise ValueError
+    if role=='remove':
+        del clients[address]
+    else:
+        clients[address]=role
+    check_clients(clients,cfg['ip'])
+    archive(True)
+    if cfg!=obj(SESSION):
+        raise ValueError
+    write(SESSION,json.dumps(dict(cfg,clients=clients)).encode())
+    return clients
+
+
 async def configure(d):
     from http.cookies import SimpleCookie
     old=obj(SESSION) if SESSION.exists() else {}
     ip=d['ipad']
     if not isinstance(ip,str) or not private(ip) or type(d['control']) is not bool:
         raise ValueError
+    clients=old.get('clients',{})
+    check_clients(clients,ip)
     sid=old.get('cookie','')
     gateway,token=[re.sub(r'^Bearer\s+','',d.get(k,'').strip(),flags=re.I) for k in ('gateway','mq')]
     ids=re.split(r'[,;\s]+',d.get('ids','').strip()) if d.get('ids','').strip() else []
@@ -201,7 +233,7 @@ async def configure(d):
         state=await call('/state')
         if not isinstance(state.get('devices'),list) or ids and (not state.get('solarEnabled') or set(state.get('mqIds') or [])!=set(ids)):
             raise ValueError
-    cfg=dict(ip=ip,cookie=sid,control=d['control'],ids=ids)
+    cfg=dict(ip=ip,cookie=sid,control=d['control'],ids=ids,clients=clients)
     validate(dict(session=cfg,source=snapshot()['source']))
     if old!=(obj(SESSION) if SESSION.exists() else {}):
         raise ValueError
@@ -214,9 +246,10 @@ def snapshot():
 def validate(d):
     s=d['session']
     if s is not None:
+        check_clients(s.get('clients',{}),s['ip'])
         if (not private(s['ip']) or type(s['control']) is not bool or
             not re.fullmatch(r'[ -~]{1,16384}',s['cookie']) or
-            set(s)-{'ip','control','ids','cookie'} or not isinstance(s.get('ids',[]),list)
+            set(s)-{'ip','control','ids','cookie','clients'} or not isinstance(s.get('ids',[]),list)
             or not all(re.fullmatch(r'(CHG|GTIL)[A-Za-z0-9_-]+',v) for v in s.get('ids',[]))):
             raise ValueError
     if not isinstance(d['source'],str) or any(ord(c)<33 for c in d['source']):
@@ -392,7 +425,14 @@ def app(ip,password,secret):
                     cfg=obj(SESSION) if SESSION.exists() else {}
                     return reply(**await overview(ip,password),services=await asyncio.to_thread(service_status),
                         history=history,archives=archives(),archiveError=health['error'],ticket=ticket,
-                        ids=cfg.get('ids',[]),cameras=list(cameras()))
+                        ids=cfg.get('ids',[]),cameras=list(cameras()),caller=req.remote,
+                        clients=cfg.get('clients',{}),paired=bool(cfg.get('cookie')))
+                if action=='access':
+                    try:
+                        clients=await asyncio.to_thread(update_access,d,ip)
+                    except (ValueError,KeyError,FileNotFoundError):
+                        return reply(400,error='Kiểm tra IP nội bộ, tránh IP iPad chính và TX3. Làm mới nếu quyền đã đổi.')
+                    return reply(done=True,clients=clients)
                 if action=='configure':
                     await asyncio.to_thread(archive,True)
                     await configure(d)
@@ -474,7 +514,12 @@ label{display:block;font-size:14px;color:#bdd3e1;margin-top:9px}input[type=check
 #services button{display:block;width:100%;text-align:left;margin:7px 0}#services span{float:right;color:#f7bd76}#services span.good{color:#72edd6}#services span.bad{color:#ff9499}
 select{width:100%;padding:12px;border-radius:10px;border:1px solid #3b6078;background:#091d2b;color:#fff;font:inherit}
 a{color:#88ead8;display:inline-block;margin:0 16px 6px 0}button:hover{filter:brightness(1.14)}button:active{transform:scale(.98)}
-</style><small>NVT HOME SERVER &nbsp; / &nbsp; TX3 MINI &nbsp; / &nbsp; ADMIN 1.1.0</small><h1>Quản trị máy chủ</h1>
+#aclRows>div{display:flex;align-items:center;flex-wrap:wrap;gap:8px;padding:10px 0;border-bottom:1px solid #ffffff1c}
+#aclRows b{flex:1;min-width:145px}#aclRows button{font-size:14px;padding:8px 12px}
+#aclRows .remove{color:#ffbda8;background:#492e38}
+#aclRows span{min-width:120px}#aclEntry{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+#aclEntry input,#aclEntry select{flex:1;min-width:150px;width:auto}
+</style><small>NVT HOME SERVER &nbsp; / &nbsp; TX3 MINI &nbsp; / &nbsp; ADMIN 1.1.2</small><h1>Quản trị máy chủ</h1>
 <section id="login"><label>Mật khẩu quản trị HTTPS<input id="pw" type="password" autocomplete="current-password"></label><button id="enter">Đăng nhập</button></section>
 <div id="note" role="status"></div>
 <main id="panel" hidden>
@@ -482,6 +527,12 @@ a{color:#88ead8;display:inline-block;margin:0 16px 6px 0}button:hover{filter:bri
 <button id="refresh">Làm mới</button><button class="alt" id="exit">Đăng xuất</button></section>
 <section><h2>Dịch vụ</h2><p>Chọn dịch vụ cần khởi động lại. Kết nối liên quan sẽ gián đoạn ngắn.</p>
 <div id="services"></div></section>
+<section class="wide"><h2>Quyền truy cập Dashboard</h2>
+<p id="who"></p><div id="aclRows"></div>
+<p>Chỉ thêm IP của thiết bị tin cậy. Nên đặt IP cố định trên router. Quyền này áp dụng cho Gateway và MQ Solar trên Dashboard LAN.</p>
+<div id="aclEntry"><input id="addr" aria-label="IPv4 thiết bị" placeholder="IPv4 thiết bị">
+<select id="role" aria-label="Quyền"><option value="view">Chỉ xem</option><option value="control">Điều khiển</option></select>
+<button id="addClient">Thêm thiết bị</button></div></section>
 <section><h2>Gateway và MQ Solar</h2>
 <p>Để trống token để giữ phiên. Nếu ghép Gateway mới, nhập lại token MQ và danh sách ID hiện có.</p>
 <label>IPv4 iPad<input id="ipad"></label>
@@ -507,7 +558,7 @@ a{color:#88ead8;display:inline-block;margin:0 16px 6px 0}button:hover{filter:bri
 </main><script nonce="NONCE">
 function el(id){return document.getElementById(id)}
 var password='',sha='',expiry,busy=false
-function logout(){ticket='';loaded=false;['source','gw','mq','ids','ipad'].forEach(function(k){el(k).value=''}) ;password='';sha='';el('pw').value=el('pass').value=el('file').value='';el('panel').hidden=true;el('login').hidden=false;el('note').textContent='';el('update').hidden=true;clearTimeout(expiry)}
+function logout(){el('aclRows').textContent='';el('addr').value='';el('role').value='view';ticket='';loaded=false;['source','gw','mq','ids','ipad'].forEach(function(k){el(k).value=''}) ;password='';sha='';el('pw').value=el('pass').value=el('file').value='';el('panel').hidden=true;el('login').hidden=false;el('note').textContent='';el('update').hidden=true;clearTimeout(expiry)}
 function draw(d){
  refreshView(d);el('stamp').textContent='Mẫu mỗi phút · Lưu trong RAM · Làm mới 15 giây · '+new Date().toLocaleTimeString();var h=d.health,c=h.camera||{};
  el('panel').hidden=false;el('login').hidden=true;el('pw').value='';
@@ -531,11 +582,12 @@ async function run(action,extra,auto){
  }else{
  var d=await r.json();
  if(action==='status')draw(d);
+ if(action==='access'){renderClients(d.clients);el('addr').value='';el('role').value='view'}
  if(d.done&&['configure','local','restore'].indexOf(action)>=0)loaded=false;
  if(action==='check'){sha=d.sha;el('info').textContent=(d.newer?'Có bản mới v':'GitHub v')+d.version+' · '+sha.slice(0,10);el('update').hidden=!d.newer}
  if(action==='update')el('update').hidden=true
  }
- if(!auto)el('note').textContent=action==='status'?'Dữ liệu lúc '+new Date().toLocaleTimeString():'Đã hoàn tất. Nhấn Làm mới để xem trạng thái.'
+ if(!auto)el('note').textContent=action==='access'?'Đã lưu quyền. Tải lại Dashboard trên thiết bị vừa cấp quyền.':action==='status'?'Dữ liệu lúc '+new Date().toLocaleTimeString():'Đã hoàn tất. Nhấn Làm mới để xem trạng thái.'
  }catch(e){el('note').textContent=e.message}
  finally{busy=false;if(!auto){if(action==='configure'){el('gw').value=el('mq').value=''}if(action==='camera')el('source').value='';if(action==='backup'||action==='restore')el('pass').value='';expiryAt=Date.now()+300000;expiry=setTimeout(logout,300000)}}
 }
@@ -567,7 +619,35 @@ function chart(id,rows,index,color,unit){
  if(last){ctx.beginPath();ctx.arc(last[0],last[1],6,0,2*Math.PI);ctx.fill()}
  el(id+'Val').textContent=last?last[3]+unit:'Đang đo'
 }
+var primaryIP='',primaryCan=false,clientIP='',roles={};
+function changeAccess(address,role){
+ if(!address||address===primaryIP)return alert('Nhập IP khác iPad chính.');
+ var label=role==='remove'?'Thu hồi quyền của ':role==='control'?'Cho phép điều khiển thiết bị và cổng từ ':'Chỉ cho xem từ ';
+ if(confirm(label+address+'?'))run('access',{address:address,role:role,previous:roles[address]||null})
+}
+function renderClients(list){
+ roles=list;var box=el('aclRows');box.textContent='';
+ function row(ip,role,main){
+  var r=document.createElement('div'),title=document.createElement('b'),tag=document.createElement('span');
+  title.textContent=ip+(main?' · iPad chính':ip===clientIP?' · Máy này':'');
+  tag.textContent=role==='control'?'Điều khiển':'Chỉ xem';r.appendChild(title);r.appendChild(tag);
+  function add(text,to,cls){var b=document.createElement('button');b.className=cls;b.textContent=text;b.onclick=function(){changeAccess(ip,to)};r.appendChild(b)}
+  if(!main){add(role==='control'?'Chuyển sang chỉ xem':'Cho điều khiển',role==='control'?'view':'control','alt');add('Thu hồi','remove','remove')}
+  box.appendChild(r)
+ }
+ if(primaryIP)row(primaryIP,primaryCan?'control':'view',true);
+ Object.keys(list).forEach(function(ip){row(ip,list[ip],false)})
+}
+el('addClient').onclick=function(){var ip=el('addr').value.trim();if(roles[ip])return alert('IP đã có trong danh sách. Đổi quyền ở dòng tương ứng.');changeAccess(ip,el('role').value)};
 function refreshView(d){
+ primaryIP=d.ipad;primaryCan=d.control;clientIP=d.caller;
+ el('who').textContent='IP đang truy cập Admin · '+clientIP;
+ renderClients(d.clients);
+ el('addClient').disabled=!d.paired;
+ el('gw').placeholder=d.paired?'******** · Đã ghép':'Chưa ghép';
+ el('mq').placeholder=d.paired&&d.ids.length?'******** · Đã cấu hình':'Chưa cấu hình';
+ if(!loaded&&clientIP!==primaryIP&&!roles[clientIP])el('addr').value=clientIP;
+
  ticket=d.ticket;
  chart('cpu',d.history,1,'#70e7cf','%');chart('ram',d.history,2,'#81bafa','%');chart('temp',d.history,3,'#ffbe76',' °C');
  Object.keys(names).forEach(function(k){var v=d.services[k],node=el('svc-'+k);
@@ -607,8 +687,8 @@ def setup(identifier):
             sys.exit('Cần mật khẩu riêng, đủ dài và nhập trùng khớp.')
         salt=os.urandom(16)
         write(AUTH,salt+key(pw,salt))
-    if version(read(Path(__file__).with_name('lan.py'))) < (1,1,0):
-        sys.exit('Cần Dashboard LAN từ v1.1.0')
+    if version(read(Path(__file__).with_name('lan.py'))) < (1,1,2):
+        sys.exit('Cần Dashboard LAN từ v1.1.2')
     lan.install_lan(identifier)
     install.write(ROOT/'admin.py',Path(__file__).read_bytes(),0o600)
     install.write(UNIT,SERVICE,0o644)
