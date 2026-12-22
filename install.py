@@ -198,7 +198,7 @@ def upgrade_preview():
         run('systemctl','daemon-reload')
         run('systemctl','restart','nvt')
         sys.exit('Đã khôi phục dịch vụ NVT cũ')
-    print('NVT v0.2.0 • Mở trang 8080 và chọn Xem MJPEG')
+    print('NVT v0.2.1 • Mở trang 8080 và chọn Xem MJPEG')
 
 
 def install():
@@ -261,4 +261,3 @@ if __name__ == '__main__':
         upgrade_preview()
     if args.install:
         install()
-
