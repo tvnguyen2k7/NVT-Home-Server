@@ -27,11 +27,12 @@ def run(*args):
     subprocess.run(args, check=True)
 
 
-def check():
+def check(usb_uuid=None):
     if platform.system() != 'Linux' or platform.machine() != 'aarch64':
         sys.exit('Cần Linux aarch64')
     if output('dpkg', '--print-architecture') != 'arm64' or not Path('/run/systemd/system').exists():
         sys.exit('Cần Debian/Ubuntu arm64 + systemd')
+    root_disk = None
     for path in ('/', '/boot', '/var', '/opt', '/etc', '/usr', '/tmp', '/home', '/root'):
         if not Path(path).exists():
             continue
@@ -40,11 +41,25 @@ def check():
         if path != '/' and src == 'tmpfs':
             continue
         disk = output('lsblk', '-ndo', 'PKNAME', src)
+        if path == '/':
+            root_disk = disk
+            if usb_uuid:
+                if not (re.fullmatch('sd[a-z]+', disk)
+                        and src == '/dev/' + disk + '2'
+                        and output('lsblk', '-ndo', 'TRAN', '/dev/' + disk) == 'usb'
+                        and output('lsblk', '-ndo', 'UUID', src) == usb_uuid):
+                    sys.exit('Không xác minh được root USB và UUID')
+        if not disk or disk != root_disk:
+            sys.exit('Khác ổ khởi động tại ' + path)
+        if usb_uuid:
+            if src not in ('/dev/' + disk + '2', '/dev/' + disk + '1'):
+                sys.exit('Phân vùng USB không hợp lệ')
+            continue
         if not re.fullmatch('mmcblk[0-9]+', disk) or Path('/sys/block', disk, 'device/type').read_text().strip() != 'SD':
             sys.exit('Không xác minh được microSD tại ' + path)
     if shutil.disk_usage('/').free < 1024**3:
         sys.exit('Cần trống ít nhất 1 GiB')
-    print('Đã xác minh các đường dẫn cài đặt trên SD hoặc tmpfs')
+    print('Đã xác minh các đường dẫn cài đặt trên ổ khởi động ngoài hoặc tmpfs')
 
 
 def download():
@@ -135,6 +150,12 @@ def install():
 
 
 if __name__ == '__main__':
-    check()
-    if sys.argv[1:] == ['--install']:
+    import argparse
+    import uuid
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--install', action='store_true')
+    parser.add_argument('--usb-root-uuid', type=uuid.UUID, help='UUID ext4 của phân vùng 2 trên đầu đọc USB')
+    args = parser.parse_args()
+    check(str(args.usb_root_uuid) if args.usb_root_uuid else None)
+    if args.install:
         install()
