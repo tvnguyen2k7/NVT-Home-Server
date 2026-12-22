@@ -98,3 +98,12 @@ Chạm nút Camera trên đầu trang. Trong Cài đặt → Camera cổng và c
 ### Safari cũ
 
 Khi 8443 hoạt động trên máy tính nhưng Safari gặp lỗi, trên TX3 đã cài Dashboard và NVT v0.2.4 chạy `sudo python3 ipad_update.py UUID` với UUID USB gốc. Mở http://IP-TX3:8080/ipad trên LAN tin cậy để xem camera và nhận chuông. Trang HTTP dùng xác thực hiện có của 8080, không nhập Gateway Token tại đó. Nút Dashboard mở https://IP-TX3:8444/ với TLS 1.2 và HTTP/1.1. Cổng này dùng chung chứng chỉ tự ký với 8443, cần xác minh trước khi đăng nhập. Cài đặt trình duyệt riêng theo cổng. Dừng listener phụ bằng `sudo systemctl disable --now nvt-ipad`. Không mở cổng ra Internet.
+
+
+### Dashboard LAN v1.0.2 trên iPad
+
+Yêu cầu bản NVT có /ipad và Dashboard HTTPS đã cài. Chạy `sudo python3 lan.py install UUID` trong thư mục dự án trên TX3, thay UUID bằng UUID phân vùng gốc USB. Dịch vụ nvt dùng aiohttp thay cho Waitress qua systemd drop-in. Các đường dẫn cũ vẫn dùng được. Truy cập http://IP-TX3:8080/dashboard với tài khoản NVT trên mạng nhà riêng. Không mở cổng này ra Internet. HTTP không mã hóa mật khẩu Basic, hình ảnh hay lệnh. Nếu mạng có thiết bị không tin cậy, dùng HTTPS.
+
+Lịch, thời tiết và camera dùng được khi chưa ghép. Để xem thêm trạng thái thiết bị, chạy qua SSH `sudo python3 lan.py pair IP-IPAD` với IP Wi-Fi của iPad. Nhập Gateway Token ở lời nhắc ẩn. Phiên Gateway được lưu phía TX3 với quyền 0600, giới hạn một IP, ghép lại khi IP thay đổi hoặc phiên hết hạn. Cấu hình MQ và sao lưu bố cục trên bản HTTPS. Bản LAN có thể đọc cài đặt đã lưu nếu Gateway hỗ trợ. Dùng `pair-control` thay `pair` chỉ khi chấp nhận cho phép lệnh điều khiển qua HTTP trên mạng riêng. Giới hạn IP không bảo vệ khỏi người có khả năng can thiệp lưu lượng LAN. Không gửi mã Gateway từ trang HTTP. Các cổng HTTPS vẫn hoạt động độc lập.
+
+Gỡ chế độ LAN và phiên ghép bằng `sudo python3 lan.py remove`. Dịch vụ nvt trở về cách chạy cũ.
