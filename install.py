@@ -106,6 +106,29 @@ WantedBy=multi-user.target
 """, 0o644)
 
 
+def ask_password():
+    print('Tạo mật khẩu mới cho web NVT và luồng xem camera, khác mật khẩu EZVIZ.')
+    print('Dùng 16–96 ký tự A-Z, a-z, 0-9. Khi gõ hoặc dán, màn hình sẽ không hiện ký tự.')
+    while True:
+        password = getpass.getpass('Mật khẩu NVT mới: ')
+        errors = []
+        if not password:
+            errors.append('Chưa nhận được ký tự nào.')
+        else:
+            if not 16 <= len(password) <= 96:
+                errors.append(f'Đã nhận {len(password)} ký tự, cần 16–96.')
+            if any(ch.isspace() for ch in password):
+                errors.append('Có khoảng trắng hoặc ký tự cách.')
+            if re.search(r'[^a-zA-Z0-9\s]', password):
+                errors.append('Có dấu, ký tự đặc biệt hoặc ký tự ngoài A-Z, a-z, 0-9.')
+        if errors:
+            print(' '.join(errors), 'Mời nhập lại.')
+            continue
+        if password == getpass.getpass('Nhập lại mật khẩu NVT để xác nhận: '):
+            return password
+        print('Hai lần nhập không khớp. Mời nhập lại mật khẩu NVT.')
+
+
 def install():
     if os.geteuid() or int(output('systemctl','--version').split()[1]) < 252:
         sys.exit('Cần sudo và systemd >= 252')
@@ -116,9 +139,7 @@ def install():
     source = getpass.getpass('URL RTSP C1C đầy đủ: ').strip()
     if urlsplit(source).scheme != 'rtsp' or not urlsplit(source).hostname:
         sys.exit('URL RTSP không hợp lệ')
-    password = getpass.getpass('Mật khẩu admin và camera (ít nhất 16 ký tự chữ/số ASCII): ')
-    if not re.fullmatch('[a-zA-Z0-9]{16,96}', password):
-        sys.exit('Mật khẩu không hợp lệ')
+    password = ask_password()
     binary = download()
     broker = Path('/etc/mosquitto/conf.d/nvt.conf')
     if Path('/etc/mosquitto/mosquitto.conf').exists() and not broker.exists():
