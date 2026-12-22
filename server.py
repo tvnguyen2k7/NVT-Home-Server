@@ -20,6 +20,7 @@ b,a{color:#70e5ce}strong{font-size:36px}button,a{display:inline-block;padding:12
 button{background:#70e5ce;color:#092336}video,#jpg{width:100%;max-height:55vh;object-fit:contain}small{color:#a5bfd2}
 </style>
 <small>TX3 MINI &nbsp; / &nbsp; v0.2.4</small><h1>NVT Home Server</h1>
+<a href="/ipad">iPad · Camera và chuông</a>
 <b id="status">Đang kết nối…</b>
 <section><small>CÔNG SUẤT SOLAR</small><p><strong id="watts">—</strong></p>
 <span id="age"></span> · <a href="/api/history">Lịch sử 24 giờ</a></section>
@@ -300,6 +301,29 @@ class Preview:
 preview = Preview()
 
 
+IPAD = PAGE.replace('</style>', """
+body{max-width:960px}h1{font-size:26px}#jpg:not([hidden]){position:fixed;top:0;left:0;width:100vw;height:100vh;max-height:none;background:black;z-index:5}
+body.live #closePad,body.live #hint{position:fixed;z-index:6;bottom:18px}
+body.live #closePad{right:18px}body.live #hint{left:18px;background:#0009}
+body.live #hint:empty{display:none}
+#closePad{font-weight:bold}#stamp{float:right;color:#70e5ce}
+</style>""").replace('NVT Home Server</h1>', """<span id="stamp"></span>TX3 · Camera cổng</h1>
+<p><a id="securePad">Dashboard · HTTPS 8444</a>
+<a id="normalPad">HTTPS 8443</a></p>""").replace(
+    '<a href="/ipad">iPad · Camera và chuông</a>', '').replace(
+    '<button onclick="stopCam()">Đóng</button>', '<button id="closePad" onclick="stopCam()">Đóng camera</button>').replace(
+    'function fast(){stopCam();', "function fast(){stopCam();document.body.classList.add('live');").replace(
+    'function stopCam(){', "function stopCam(){document.body.classList.remove('live');").replace(
+    "localStorage.auto==='1'", "localStorage.padBell!=='off'").replace(
+    "localStorage.auto=this.checked?'1':'0'", "localStorage.padBell=this.checked?'on':'off'").replace(
+    's.now-s.ring<30', 's.now-s.ring<6').replace('</script>', """
+el('securePad').href='https://'+location.hostname+':8444/';
+el('normalPad').href='https://'+location.hostname+':8443/';
+function padClock(){el('stamp').textContent=new Date().toLocaleTimeString()}
+padClock();setInterval(padClock,1000);
+</script>""")
+
+
 def app(env, start):
     headers = [('Cache-Control','no-store'),('X-Frame-Options','SAMEORIGIN')]
     if not hmac.compare_digest(env.get('HTTP_AUTHORIZATION','').encode(), token):
@@ -325,8 +349,8 @@ def app(env, start):
             return [b'Camera busy']
         start('200 OK', headers+[('Content-Type','multipart/x-mixed-replace; boundary=nvtframe')])
         return preview.stream()
-    if path == '/':
-        body = PAGE
+    if path in ('/', '/ipad', '/ipad/'):
+        body = PAGE if path=='/' else IPAD
         mime = 'text/html; charset=utf-8'
     elif path in ('/api/solar','/api/doorbell') and env['REQUEST_METHOD']=='POST':
         length = int(env.get('CONTENT_LENGTH') or 0)
