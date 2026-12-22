@@ -128,6 +128,46 @@ def ask_password():
         print('Hai lần nhập không khớp. Mời nhập lại mật khẩu NVT.')
 
 
+HLS = dict(hlsAlwaysRemux=True, hlsSegmentDuration='500ms')
+
+
+def tune_hls(restore=False):
+    import time
+    if os.geteuid():
+        sys.exit('Cần sudo')
+    os.umask(0o077)
+    path = HOME/'nvt-camera.json'
+    backup = HOME/'hls-before.json'
+    old = path.read_bytes()
+    cfg = json.loads(old)
+    if cfg.get('hlsVariant') != 'mpegts' or 'c1c' not in cfg.get('paths', {}):
+        sys.exit('Cấu hình camera không phù hợp')
+    if restore:
+        if not backup.exists():
+            sys.exit('Chưa có bản sao thiết lập HLS')
+        saved = json.loads(backup.read_bytes())
+        for key in HLS:
+            cfg.pop(key, None)
+            if key in saved:
+                cfg[key] = saved[key]
+    else:
+        if not backup.exists():
+            write(backup, json.dumps({k: cfg[k] for k in HLS if k in cfg}))
+        cfg.update(HLS)
+    write(path, json.dumps(cfg))
+    try:
+        run('systemctl', 'restart', 'nvt-camera')
+        time.sleep(5)
+        run('systemctl', 'is-active', 'nvt-camera')
+    except (OSError, subprocess.CalledProcessError, KeyboardInterrupt):
+        write(path, old)
+        run('systemctl', 'restart', 'nvt-camera')
+        sys.exit('Đã trả lại cấu hình trước khi chạy lệnh')
+    if restore:
+        backup.unlink()
+    print('Đã khôi phục HLS' if restore else 'Đã bật HLS liên tục, đoạn tối thiểu 500 ms')
+
+
 def install():
     if os.geteuid() or int(output('systemctl','--version').split()[1]) < 252:
         sys.exit('Cần sudo và systemd >= 252')
@@ -153,7 +193,7 @@ def install():
     write(HOME/'nvt.json', json.dumps(dict(ip=ip, password=password)))
     write(HOME/'nvt-camera.json', json.dumps(dict(
         logLevel='error', rtsp=False, rtmp=False, srt=False,
-        hlsAddress=ip+':8888', hlsVariant='mpegts', hlsSegmentCount=5,
+        hlsAddress=ip+':8888', hlsVariant='mpegts', hlsSegmentCount=5, **HLS,
         webrtcAddress=ip+':8889', webrtcLocalUDPAddress=ip+':8189',
         webrtcAdditionalHosts=[ip], authInternalUsers=[dict(user='admin', **{'pass':password},
         permissions=[dict(action='read', path='c1c')])],
@@ -174,9 +214,14 @@ if __name__ == '__main__':
     import argparse
     import uuid
     parser = argparse.ArgumentParser()
-    parser.add_argument('--install', action='store_true')
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--tune-hls', action='store_true')
+    mode.add_argument('--restore-hls', action='store_true')
+    mode.add_argument('--install', action='store_true')
     parser.add_argument('--usb-root-uuid', type=uuid.UUID, help='UUID ext4 của phân vùng 2 trên đầu đọc USB')
     args = parser.parse_args()
     check(str(args.usb_root_uuid) if args.usb_root_uuid else None)
+    if args.tune_hls or args.restore_hls:
+        tune_hls(args.restore_hls)
     if args.install:
         install()
