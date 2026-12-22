@@ -57,7 +57,7 @@ def page(html):
     html=html.replace("function send(d,c,value){","function send(d,c,value){if(!state.lanControl)return msg('Điều khiển đang tắt trên HTTP');")
     html=html.replace("b.disabled=!!test||demo||!a", "b.disabled=!state.lanControl||!!test||demo||!a")
     html=html.replace("b.textContent=test||demo?", "b.textContent=!state.lanControl?'Chỉ xem':test||demo?")
-    html=html.replace('v1.0.1 · Camera','v1.0.8 · Camera')
+    html=html.replace('v1.0.1 · Camera','v1.0.9 · Camera')
     html=html.replace('</style>','''
 #cards button[data-a],#openGate{touch-action:manipulation}
 #cards button[data-a]:active,#openGate:active{transform:scale(.94);filter:brightness(1.45)}
@@ -484,7 +484,7 @@ a,b{color:#70e4cf}a{float:right}h1{font-size:28px;margin:25px 0 5px}
 p,small{color:#acc4d9}main{display:grid;grid-template-columns:1fr 1fr;grid-gap:14px;margin:24px 0}
 section{padding:19px;background:#142d41;border-radius:16px;line-height:1.6}strong{display:block;font-size:21px;margin:5px 0}
 .warn strong,#err{color:#ffca76}@media(max-width:580px){main{grid-template-columns:1fr}}
-</style><a href="/dashboard">Dashboard ↗</a><b>NVT / TX3 MINI</b>
+</style><a href="/dashboard">Dashboard ↗</a><a href="/admin" style="margin-right:18px">Quản trị</a><b>NVT / TX3 MINI</b>
 <h1>Trạng thái máy chủ</h1><small id="stamp">Đang đọc dữ liệu…</small>
 <div id="err" role="alert"></div><main id="cards"></main><section><b>Sự cố và phục hồi · RAM</b><div id="events"></div></section>
 <p>Gateway ghi nhận các lần Dashboard đọc trạng thái. Khi iPad ngủ, số giây có thể tăng.</p>
@@ -509,7 +509,7 @@ function show(s){
  card('Watchdog · NVT',s.watchdog?'Đã cấu hình':'Chưa bật','Giới hạn 60 giây',!s.watchdog)
  el('events').textContent=s.events.length?'':'Chưa có sự cố từ lúc khởi động dịch vụ'
  s.events.forEach(function(e){var row=document.createElement('div');row.textContent=new Date(e[0]*1000).toLocaleString()+' · '+e[1]+(e[2]?' · Đã phục hồi':' · Gián đoạn');el('events').appendChild(row)})
- el('stamp').textContent='v1.0.8 · Cập nhật lúc '+new Date().toLocaleTimeString();el('err').textContent=''
+ el('stamp').textContent='v1.0.9 · Cập nhật lúc '+new Date().toLocaleTimeString();el('err').textContent=''
 }
 var busy=false;
 function read(){
@@ -552,6 +552,8 @@ def application(nvt,ip,html):
                 raise web.HTTPForbidden()
         if not hmac.compare_digest(auth.encode(),nvt.token):
             raise web.HTTPUnauthorized(headers={'WWW-Authenticate':'Basic realm="NVT"'})
+        if path=='/admin' and req.method=='GET':
+            raise web.HTTPFound(location='https://'+ip+':8445/admin')
         if path in ('/health','/api/health') and req.method=='GET':
             if path=='/health':
                 return web.Response(text=HEALTH,content_type='text/html',headers=common)
