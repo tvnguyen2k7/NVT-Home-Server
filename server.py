@@ -6,6 +6,7 @@ import math
 import os
 import sqlite3
 import time
+import threading
 from pathlib import Path
 
 DB = '/var/lib/nvt/history.db'
@@ -16,30 +17,39 @@ PAGE = """<!doctype html><html lang="vi"><meta charset=utf-8>
 body{margin:auto;max-width:820px;background:#0b1926;color:#edf6ff;font:17px system-ui;padding:5vw}
 section{padding:22px;background:#152d40;margin:16px 0;border-radius:18px}
 b,a{color:#70e5ce}strong{font-size:36px}button,a{display:inline-block;padding:12px;margin:4px;border:0;border-radius:12px;background:#234761;font:inherit;color:white}
-button{background:#70e5ce;color:#092336}video{width:100%;max-height:55vh}small{color:#a5bfd2}
+button{background:#70e5ce;color:#092336}video,#jpg{width:100%;max-height:55vh}small{color:#a5bfd2}
 </style>
-<small>TX3 MINI &nbsp; / &nbsp; v0.1.0</small><h1>NVT Home Server</h1>
+<small>TX3 MINI &nbsp; / &nbsp; v0.2.0</small><h1>NVT Home Server</h1>
 <b id="status">Đang kết nối…</b>
 <section><small>CÔNG SUẤT SOLAR</small><p><strong id="watts">—</strong></p>
 <span id="age"></span> · <a href="/api/history">Lịch sử 24 giờ</a></section>
 <section><small>EZVIZ C1C</small><h2 id="bell">Camera cổng</h2>
-<video controls muted playsinline id="cam" hidden></video>
-<button onclick="play()">Xem HLS</button><button onclick="stopCam()">Đóng</button>
+<img id="jpg" hidden alt="Đang kết nối camera…"><video controls muted playsinline id="cam" hidden></video>
+<button onclick="fast()">Xem MJPEG</button><button onclick="play()">Xem HLS</button><button onclick="stopCam()">Đóng</button>
 <a id="hls">Đăng nhập HLS ↗</a><a id="rtc">WebRTC ↗</a><p><label><input type=checkbox id="auto"> Mở camera 30 giây khi có chuông</label></p></section>
 <script>
 function el(id){return document.getElementById(id)}
 var cam=el('cam'),last=0,timer;
 el('hls').href='http://'+location.hostname+':8888/c1c/';
 el('rtc').href='http://'+location.hostname+':8889/c1c/';
-function play(){clearTimeout(timer);cam.hidden=false;cam.src='http://'+location.hostname+':8888/c1c/index.m3u8';cam.play().catch(function(){el('bell').textContent='Hãy mở HLS trực tiếp để đăng nhập hoặc dùng WebRTC'})}
-function stopCam(){clearTimeout(timer);cam.pause();cam.removeAttribute('src');cam.load();cam.hidden=true}
+var jpg=el('jpg'),refresh;
+function reloadJpg(){
+ clearTimeout(refresh);
+ if(jpg.hidden)return;
+ jpg.src='/camera.mjpg?t='+Date.now();
+ refresh=setTimeout(reloadJpg,60000)
+}
+jpg.onerror=function(){clearTimeout(refresh);if(!jpg.hidden)refresh=setTimeout(reloadJpg,3000)};
+function fast(){stopCam();jpg.hidden=false;reloadJpg()}
+function play(){stopCam();cam.hidden=false;cam.src='http://'+location.hostname+':8888/c1c/index.m3u8';cam.play().catch(function(){el('bell').textContent='Hãy mở HLS trực tiếp để đăng nhập hoặc dùng WebRTC'})}
+function stopCam(){clearTimeout(timer);clearTimeout(refresh);jpg.hidden=true;jpg.removeAttribute("src");cam.pause();cam.removeAttribute('src');cam.load();cam.hidden=true}
 el('auto').checked=localStorage.auto==='1';
 el('auto').onchange=function(){localStorage.auto=this.checked?'1':'0'};
 function poll(){fetch('/api/status').then(function(r){return r.json()}).then(function(s){
 el('status').textContent=s.mqtt?'MQTT đã kết nối':'MQTT mất kết nối';
 el('watts').textContent=s.age!==null&&s.age<120?s.watts+' W':'—';
 el('age').textContent=s.age===null?'Chưa nhận dữ liệu':s.age+' giây trước';
-if(s.ring>last && s.now-s.ring<30 && el('auto').checked){play();timer=setTimeout(stopCam,(30-s.now+s.ring)*1000)}
+if(s.ring>last && s.now-s.ring<30 && el('auto').checked){fast();timer=setTimeout(stopCam,(30-s.now+s.ring)*1000)}
 last=s.ring;el('bell').textContent=s.now-last<30?'Có khách ở cổng':'Camera cổng'
 }).catch(function(){el('status').textContent='Mất kết nối máy chủ';el('watts').textContent='—'}).then(function(){setTimeout(poll,2000)})}
 poll()
@@ -115,6 +125,78 @@ def mqtt_start():
     return client
 
 
+class Preview:
+    """Share the newest JPEG. Never queue a backlog for slow clients."""
+    def __init__(self):
+        self.cv = threading.Condition()
+        self.slots = threading.BoundedSemaphore(2)
+        self.until = 0
+        self.running = False
+        self.latest = None
+
+    def frames(self):
+        import av
+        import io
+        av.logging.set_level(av.logging.PANIC)
+        cfg = json.loads((Path(os.environ['CREDENTIALS_DIRECTORY'])/'camera').read_text())
+        url = cfg['paths']['c1c']['source']
+        with av.open(url, options={'rtsp_transport':'tcp', 'analyzeduration':'500000'},
+                     timeout=(8, 6)) as video:
+            video.streams.video[0].thread_count = 2
+            due = 0
+            for frame in video.decode(video=0):
+                now = time.monotonic()
+                if now >= self.until:
+                    return
+                if now < due:
+                    continue
+                due = now + .19
+                buf = io.BytesIO()
+                frame.reformat(width=640, height=360, format='rgb24').to_image().save(buf, 'JPEG', quality=70)
+                yield buf.getvalue()
+
+    def produce(self):
+        while True:
+            with self.cv:
+                if time.monotonic() >= self.until:
+                    self.latest = None
+                    self.running = False
+                    return
+            try:
+                for data in self.frames():
+                    with self.cv:
+                        self.latest = (time.monotonic(), data)
+                        self.cv.notify_all()
+            except Exception as exc:
+                print('MJPEG:', type(exc).__name__, flush=True)
+            time.sleep(1)
+
+    def stream(self):
+        last = None
+        deadline = time.monotonic() + 65
+        idle = time.monotonic() + 15
+        try:
+            while time.monotonic() < min(deadline, idle):
+                with self.cv:
+                    self.until = time.monotonic() + 5
+                    if not self.running:
+                        threading.Thread(target=self.produce, daemon=True).start()
+                        self.running = True
+                    self.cv.wait_for(lambda: self.latest is not last, timeout=1)
+                    if self.latest is last:
+                        continue
+                    last = self.latest
+                if last and time.monotonic()-last[0] < 2:
+                    idle = time.monotonic() + 15
+                    yield (b'--nvtframe\r\nContent-Type: image/jpeg\r\nContent-Length: ' +
+                           str(len(last[1])).encode() + b'\r\n\r\n' + last[1] + b'\r\n')
+        finally:
+            self.slots.release()
+
+
+preview = Preview()
+
+
 def app(env, start):
     headers = [('Cache-Control','no-store'),('X-Frame-Options','SAMEORIGIN')]
     if not hmac.compare_digest(env.get('HTTP_AUTHORIZATION','').encode(), token):
@@ -123,6 +205,12 @@ def app(env, start):
     path = env['PATH_INFO']
     now = int(time.time())
     mime = 'application/json'
+    if path == '/camera.mjpg' and env['REQUEST_METHOD']=='GET':
+        if not preview.slots.acquire(blocking=False):
+            start('503 Service Unavailable', headers)
+            return [b'Camera busy']
+        start('200 OK', headers+[('Content-Type','multipart/x-mixed-replace; boundary=nvtframe')])
+        return preview.stream()
     if path == '/':
         body = PAGE
         mime = 'text/html; charset=utf-8'
@@ -165,4 +253,5 @@ if __name__ == '__main__':
     token = b'Basic '+base64.b64encode(('admin:'+cfg['password']).encode())
     init()
     client = mqtt_start()
-    serve(app, host=cfg['ip'], port=8080, threads=3, max_request_body_size=4096)
+    serve(app, host=cfg['ip'], port=8080, threads=6, outbuf_high_watermark=131072, outbuf_overflow=524288, max_request_body_size=4096)
+
