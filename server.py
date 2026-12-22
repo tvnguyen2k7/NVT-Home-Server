@@ -5,6 +5,7 @@ import json
 import math
 import os
 import sqlite3
+import queue
 import time
 import threading
 from pathlib import Path
@@ -80,9 +81,22 @@ ring = 0
 saved = None
 
 
+history_ok = None
+history_last = None
+pending = queue.Queue(maxsize=1)
+SCHEMA = 'CREATE TABLE IF NOT EXISTS solar(t INTEGER PRIMARY KEY,w REAL)'
+
+
 def init():
-    with closing(sqlite3.connect(DB)) as db, db:
-        db.execute('CREATE TABLE IF NOT EXISTS solar(t INTEGER PRIMARY KEY,w REAL)')
+    global history_ok, history_last, saved
+    try:
+        with closing(sqlite3.connect(DB,timeout=1)) as db, db:
+            db.execute(SCHEMA)
+            history_last = db.execute('SELECT MAX(t) FROM solar WHERE t<=?', (int(time.time()),)).fetchone()[0]
+            saved = history_last//60 if history_last is not None else None
+        history_ok = True
+    except sqlite3.Error:
+        history_ok = False
 
 
 def ingest(topic, payload, now):
@@ -108,15 +122,52 @@ def parse_watts(payload):
     return w
 
 
-def record(now, w):
-    global sample, saved
-    sample = now, w
-    if saved != now//60:
-        with closing(sqlite3.connect(DB)) as db, db:
-            db.execute('INSERT OR REPLACE INTO solar VALUES(?,?)', sample)
+def persist(point):
+    global saved, history_ok, history_last
+    now, w = point
+    if saved == now//60 and history_ok:
+        return True
+    try:
+        with closing(sqlite3.connect(DB,timeout=1)) as db, db:
+            if not history_ok:
+                db.execute(SCHEMA)
+            db.execute('INSERT OR REPLACE INTO solar VALUES(?,?)',point)
             db.execute('DELETE FROM solar WHERE t < ?', (now-30*86400,))
-        saved = now//60
+        saved, history_last, history_ok = now//60, now, True
+        return True
+    except sqlite3.Error:
+        if history_ok is not False:
+            print('Solar history write failed; retrying',flush=True)
+        history_ok = False
+        return False
+
+
+def record(now, w):
+    global sample
+    sample = now, w
+    persist(sample)
     return False
+
+
+def enqueue_sample(now,w):
+    global sample
+    sample = now,w
+    # Never wait for storage on the MQTT callback thread.
+    if now//60 != saved or not history_ok:
+        try:
+            pending.put_nowait(sample)
+        except queue.Full:
+            pass
+
+
+def history_worker():
+    while True:
+        point=pending.get()
+        if sample and point[0]<sample[0] and history_last and point[0]<=history_last:
+            point=sample
+        while not persist(point):
+            time.sleep(15)
+            point=sample or point
 
 
 def mqtt_start():
@@ -134,9 +185,18 @@ def mqtt_start():
         connected = False
 
     def message(c, userdata, msg):
-        if not msg.retain and ingest(msg.topic, msg.payload, int(time.time())):
+        if msg.retain:
+            return
+        now=int(time.time())
+        if msg.topic=='nvt/solar':
+            w=parse_watts(msg.payload) if len(msg.payload)<=4096 else None
+            if w is not None:
+                enqueue_sample(now,w)
+            return
+        if ingest(msg.topic, msg.payload, now):
             c.publish('nvt/dashboard/camera', '{"open_seconds":30}', qos=1)
 
+    threading.Thread(target=history_worker,daemon=True).start()
     client.on_connect = connect
     client.on_disconnect = disconnect
     client.on_message = message
@@ -375,9 +435,13 @@ def app(env, start):
         body = json.dumps(dict(mqtt=connected, now=now, ring=ring,
             watts=value[1] if value else None, age=now-value[0] if value else None))
     elif path == '/api/history':
-        with closing(sqlite3.connect(DB)) as db, db:
-            body = json.dumps(db.execute('SELECT t,w FROM solar WHERE t>=? ORDER BY t',
-                                         (now-86400,)).fetchall())
+        try:
+            with closing(sqlite3.connect(DB,timeout=1)) as db, db:
+                body = json.dumps(db.execute('SELECT t,w FROM solar WHERE t>=? ORDER BY t',
+                                             (now-86400,)).fetchall())
+        except sqlite3.Error:
+            start('503 Service Unavailable',headers+[('Content-Type',mime)])
+            return [b'{"error":"history unavailable"}']
     else:
         start('404 Not Found',headers)
         return [b'']
@@ -392,3 +456,4 @@ if __name__ == '__main__':
     init()
     client = mqtt_start()
     serve(app, host=cfg['ip'], port=8080, threads=6, outbuf_high_watermark=131072, outbuf_overflow=524288, max_request_body_size=4096)
+
