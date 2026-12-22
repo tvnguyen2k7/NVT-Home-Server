@@ -10,7 +10,7 @@ from pathlib import Path
 import re
 import sys
 import time
-from aiohttp import web, ClientSession, ClientTimeout, DummyCookieJar, WSMsgType
+from aiohttp import ClientError, web, ClientSession, ClientTimeout, DummyCookieJar, WSMsgType
 from dashboard import CLOUD
 
 ROOT=Path('/opt/nvt')
@@ -57,7 +57,7 @@ def page(html):
     html=html.replace("function send(d,c,value){","function send(d,c,value){if(!state.lanControl)return msg('Điều khiển đang tắt trên HTTP');")
     html=html.replace("b.disabled=!!test||demo||!a", "b.disabled=!state.lanControl||!!test||demo||!a")
     html=html.replace("b.textContent=test||demo?", "b.textContent=!state.lanControl?'Chỉ xem':test||demo?")
-    html=html.replace('v1.0.1 · Camera','v1.0.6 · Camera')
+    html=html.replace('v1.0.1 · Camera','v1.0.7 · Camera')
     html=html.replace('</style>','''
 #cards button[data-a],#openGate{touch-action:manipulation}
 #cards button[data-a]:active,#openGate:active{transform:scale(.94);filter:brightness(1.45)}
@@ -321,12 +321,88 @@ class Solar:
                 print('MQ:',type(exc).__name__,flush=True)
             for _ in range(delay):
                 await asyncio.sleep(1)
-                if self.cfg!=session():
+                try:
+                    changed=self.cfg!=session()
+                except (OSError,ValueError):
+                    break
+                if changed:
                     break
             delay=min(30,delay*2)
 
 
+def health(nvt,solar,started,gateway):
+    import shutil
+    now=time.monotonic()
+    def number(path,key='',scale=1):
+        try:
+            for line in Path(path).read_text().splitlines():
+                if line.startswith(key):
+                    return round(float(line[len(key):].split()[0])/scale,1)
+        except (OSError,ValueError,IndexError):
+            pass
+    disk=shutil.disk_usage('/')
+    snap=solar.snapshot(now)
+    ids=solar.cfg.get('ids',[])
+    def count(prefix):
+        return [sum(r['id'].startswith(prefix) for r in snap['rows']),
+                sum(k.startswith(prefix) for k in ids)]
+    sample=nvt.sample
+    return dict(uptime=number('/proc/uptime'),service=int(now-started),
+        temp=number('/sys/class/thermal/thermal_zone0/temp',scale=1000),
+        ram=number('/proc/meminfo','MemAvailable:',1024),
+        free=round(disk.free/2**30,2),disk_pct=round(100*disk.free/disk.total,1),
+        mqtt=nvt.connected,ring=nvt.ring or None,
+        solar_age=max(0,int(time.time()-sample[0])) if sample else None,
+        chg=count('CHG'),inv=count('GTIL'),solar=snap['note'] if ids else 'Chưa cấu hình',
+        gateway_age=int(now-gateway[0]) if gateway[0] is not None else None,
+        gateway_status=gateway[1],camera=nvt.preview.stats())
+
+
+HEALTH="""<!doctype html><html lang="vi"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>TX3 · Trạng thái máy chủ</title><style>
+body{margin:5vh auto;padding:0 5%;max-width:880px;background:#091725;color:#eff7ff;font:16px -apple-system,sans-serif}
+a,b{color:#70e4cf}a{float:right}h1{font-size:28px;margin:25px 0 5px}
+p,small{color:#acc4d9}main{display:grid;grid-template-columns:1fr 1fr;grid-gap:14px;margin:24px 0}
+section{padding:19px;background:#142d41;border-radius:16px;line-height:1.6}strong{display:block;font-size:21px;margin:5px 0}
+.warn strong,#err{color:#ffca76}@media(max-width:580px){main{grid-template-columns:1fr}}
+</style><a href="/dashboard">Dashboard ↗</a><b>NVT / TX3 MINI</b>
+<h1>Trạng thái máy chủ</h1><small id="stamp">Đang đọc dữ liệu…</small>
+<div id="err" role="alert"></div><main id="cards"></main>
+<p>Gateway ghi nhận các lần Dashboard đọc trạng thái. Khi iPad ngủ, số giây có thể tăng.</p>
+<script>
+function el(k){return document.getElementById(k)}
+function fmt(x,u){return x==null?'—':x+u}
+function duration(t){return t==null?'—':Math.floor(t/3600)+' giờ '+Math.floor(t/60)%60+' phút'}
+function show(s){
+ var c=s.camera,g=s.gateway_age,m=el('cards');m.textContent='';
+ function card(label,value,detail,warn){
+  var n=document.createElement('section');n.className=warn?'warn':'';
+  ['small','strong','span'].forEach(function(tag,i){var a=document.createElement(tag);a.textContent=[label,value,detail][i];n.appendChild(a)});m.appendChild(n)
+ }
+ card('TX3 · Thời gian chạy',duration(s.uptime),'Dịch vụ NVT · '+duration(s.service),false)
+ card('Nhiệt độ · RAM khả dụng',fmt(s.temp,' °C')+' · '+fmt(s.ram,' MiB'),'Ổ hệ thống còn '+s.free+' GiB ('+s.disk_pct+'%)',s.disk_pct<10||s.temp>=80)
+ card('MQ Solar',s.solar,'Trong 15 giây · MPPT '+s.chg.join('/')+' · Inverter '+s.inv.join('/'),s.chg[0]<s.chg[1])
+ card('MQTT · Chuông cửa',s.mqtt?'Đã kết nối':'Mất kết nối','Chuông gần nhất · '+(s.ring?new Date(s.ring*1000).toLocaleString():'Chưa ghi nhận'),!s.mqtt)
+ card('Công suất tổng qua MQTT',s.solar_age==null?'Chưa có mẫu':s.solar_age+' giây trước','Cần đủ dữ liệu từ các MPPT',s.solar_age==null||s.solar_age>=15)
+ card('Gateway · Lần đọc thành công',g==null?'Chưa ghi nhận':g+' giây trước','Lần hỏi gần nhất · '+(s.gateway_status||'Chưa hỏi'),!!s.gateway_status&&s.gateway_status!=='HTTP 200')
+ card('Camera · Xem nhanh',c.active?c.fps_5s+' fps':'Đang nghỉ',c.active?'Tuổi ảnh · '+fmt(c.jpeg_age_ms,' ms'):'Mở camera để đo tốc độ',c.active&&!c.fps_5s)
+ el('stamp').textContent='v1.0.7 · Cập nhật lúc '+new Date().toLocaleTimeString();el('err').textContent=''
+}
+var busy=false;
+function read(){
+ if(document.hidden||busy)return;
+ busy=true;var x=new XMLHttpRequest();x.open('GET','/api/health');x.timeout=4500;
+ x.onloadend=function(){busy=false;try{if(x.status!==200)throw Error();show(JSON.parse(x.responseText))}
+ catch(e){el('err').textContent='Không đọc được TX3. Dữ liệu dưới đây có thể đã cũ.'}};x.send()
+}
+read();setInterval(read,5000);document.addEventListener('visibilitychange',read)
+</script></html>"""
+
+
 def application(nvt,ip,html):
+    started=time.monotonic()
+    gateway=[None,None]
     solar=Solar()
     app=web.Application(client_max_size=2**20)
     origin='http://'+ip+':8080'
@@ -351,6 +427,10 @@ def application(nvt,ip,html):
                 raise web.HTTPForbidden()
         if not hmac.compare_digest(auth.encode(),nvt.token):
             raise web.HTTPUnauthorized(headers={'WWW-Authenticate':'Basic realm="NVT"'})
+        if path in ('/health','/api/health') and req.method=='GET':
+            if path=='/health':
+                return web.Response(text=HEALTH,content_type='text/html',headers=common)
+            return web.json_response(health(nvt,solar,started,gateway),headers=common)
         if path in mq_house.IMAGES and req.method in ('GET','HEAD'):
             return mq_house.image_response(ROOT,path)
         if path in ('/dashboard','/dashboard/'):
@@ -368,12 +448,18 @@ def application(nvt,ip,html):
                     return web.json_response(dict(rows=[],note='Đang đổi phiên MQ'),headers=common)
                 return web.json_response(solar.snapshot(time.monotonic()),headers=common)
             if req.method=='GET' and route=='/state':
-                async with client.get(CLOUD+route,headers=h,allow_redirects=False) as r:
-                    if r.status!=200:
-                        return web.json_response({},status=r.status,headers=common)
-                    data=await r.json(content_type=None)
-                    data['lanControl']=cfg.get('control',False)
-                    return web.json_response(data,headers=common)
+                try:
+                    async with client.get(CLOUD+route,headers=h,allow_redirects=False) as r:
+                        if r.status!=200:
+                            gateway[1]="HTTP "+str(r.status)
+                            return web.json_response({},status=r.status,headers=common)
+                        data=await r.json(content_type=None)
+                        gateway[:]=[time.monotonic(),"HTTP 200"]
+                        data['lanControl']=cfg.get('control',False)
+                        return web.json_response(data,headers=common)
+                except (asyncio.TimeoutError,OSError,ValueError,ClientError):
+                    gateway[1]="Lỗi kết nối hoặc dữ liệu"
+                    return web.json_response({},status=502,headers=common)
             if req.method!='POST' or req.headers.get('Origin')!=origin:
                 raise web.HTTPForbidden()
             if route=='/logout':
