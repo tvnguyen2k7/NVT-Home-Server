@@ -57,7 +57,7 @@ def page(html):
     html=html.replace("function send(d,c,value){","function send(d,c,value){if(!state.lanControl)return msg('Điều khiển đang tắt trên HTTP');")
     html=html.replace("b.disabled=!!test||demo||!a", "b.disabled=!state.lanControl||!!test||demo||!a")
     html=html.replace("b.textContent=test||demo?", "b.textContent=!state.lanControl?'Chỉ xem':test||demo?")
-    html=html.replace('v1.0.1 · Camera','v1.1.0 · Camera')
+    html=html.replace('v1.0.1 · Camera','v1.1.1 · Camera')
     html=html.replace('</style>','''
 #cards button[data-a],#openGate{touch-action:manipulation}
 #cards button[data-a]:active,#openGate:active{transform:scale(.94);filter:brightness(1.45)}
@@ -417,11 +417,94 @@ def wireless():
     return up,None
 
 
+START_UNITS=('nvt','nvt-admin','nvt-camera','mosquitto','nvt-dashboard','nvt-wifi')
+
+def startup_report():
+    import subprocess
+    try:
+        result=subprocess.run(['systemctl','show','--no-pager','-p',
+            'Id,UnitFileState,ActiveState,NRestarts,Wants',*[u+'.service' for u in START_UNITS]],
+            capture_output=True,text=True,timeout=4,check=True)
+    except (OSError,subprocess.SubprocessError):
+        return []
+    units={}
+    for block in result.stdout.strip().split('\n\n'):
+        fields=dict(line.split('=',1) for line in block.splitlines() if '=' in line)
+        units[fields.get('Id','')]=fields
+    rows=[]
+    for name in START_UNITS:
+        u=units.get(name+'.service',{})
+        enabled=u.get('UnitFileState')=='enabled'
+        if name=='nvt-wifi':
+            main=units.get('nvt.service',{})
+            enabled=enabled or (main.get('UnitFileState')=='enabled' and
+                'nvt-wifi.service' in main.get('Wants','').split() and u.get('UnitFileState')=='static')
+        retries=u.get('NRestarts','')
+        rows.append(dict(name=name,active=u.get('ActiveState','unknown'),auto=enabled,
+                         retries=int(retries) if retries.isdigit() else None))
+    return rows
+
+
+def read_journal(path):
+    try:
+        doc=json.loads(path.read_bytes())
+        if not isinstance(doc,list):
+            return []
+        return [item for item in doc[:64] if isinstance(item,list) and len(item)==3
+                and type(item[0]) is int and isinstance(item[1],str) and type(item[2]) is bool]
+    except (OSError,ValueError):
+        return []
+
+
+def write_journal(path,rows):
+    import tempfile
+    temp=None
+    try:
+        with tempfile.NamedTemporaryFile(dir=path.parent,delete=False) as f:
+            temp=Path(f.name)
+            f.write(json.dumps(rows,ensure_ascii=False).encode())
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(temp,path)
+        return True
+    except OSError:
+        if temp:
+            try:
+                temp.unlink(missing_ok=True)
+            except OSError:
+                pass
+        return False
+
+
 class Monitor:
     def __init__(self):
         self.states={}
         self.events=[]
         self.wifi=(None,None)
+        self.path=SESSION.parent/'incidents.json'
+        self.archive=[]
+        self.revision=0
+        self.written=0
+        self.disk_ok=None
+        self.units=[]
+
+    def add(self,row):
+        self.archive.insert(0,row)
+        del self.archive[64:]
+        self.revision+=1
+
+    async def flush(self):
+        if self.written!=self.revision:
+            rev=self.revision
+            self.disk_ok=await asyncio.to_thread(write_journal,self.path,list(self.archive))
+            if self.disk_ok:
+                self.written=rev
+
+    async def maintain(self):
+        while True:
+            await self.flush()
+            self.units=await asyncio.to_thread(startup_report)
+            await asyncio.sleep(60)
 
     def track(self,name,ok):
         if ok is None:
@@ -431,20 +514,24 @@ class Monitor:
         self.states[name]=ok
         if prior!=ok and (prior is not None or not ok):
             self.events.insert(0,[int(time.time()),name,ok])
+            self.add(self.events[0])
             del self.events[32:]
 
     async def watch(self,nvt,solar,task):
+        start=time.monotonic()
         while True:
             if task.done():
                 return  # Stop notifying systemd if the collector dies.
             heartbeat()
             self.wifi=wireless()
             self.track('Wi-Fi',self.wifi[0])
+            self.track('Lưu lịch sử Solar',getattr(nvt,'history_ok',None))
             self.track('MQTT',getattr(nvt,'connected',None))
             if hasattr(nvt,'preview'):
                 cam=nvt.preview.stats()
                 self.track('Camera',bool(cam['fps_5s']) if cam['active'] else None)
-            self.track('MQ Solar',bool(solar.snapshot(time.monotonic())['rows']) if solar.cfg.get('ids') else None)
+            if time.monotonic()-start>=20:
+                self.track('MQ Solar',bool(solar.snapshot(time.monotonic())['rows']) if solar.cfg.get('ids') else None)
             await asyncio.sleep(5)
 
 
@@ -486,7 +573,8 @@ section{padding:19px;background:#142d41;border-radius:16px;line-height:1.6}stron
 .warn strong,#err{color:#ffca76}@media(max-width:580px){main{grid-template-columns:1fr}}
 </style><a href="/dashboard">Dashboard ↗</a><a href="/admin" style="margin-right:18px">Quản trị</a><b>NVT / TX3 MINI</b>
 <h1>Trạng thái máy chủ</h1><small id="stamp">Đang đọc dữ liệu…</small>
-<div id="err" role="alert"></div><main id="cards"></main><section><b>Sự cố và phục hồi · RAM</b><div id="events"></div></section>
+<div id="err" role="alert"></div><main id="cards"></main><section><b>Khởi động cùng TX3</b><div id="units"></div><p>Kiểm tra mỗi phút · Số lần systemd tự khởi động lại trong phiên này</p></section>
+<section style="margin-top:14px"><b>Nhật ký gần nhất · 64 sự kiện</b><div id="eventsNote"></div><div id="events" style="max-height:280px;overflow:auto"></div></section>
 <p>Gateway ghi nhận các lần Dashboard đọc trạng thái. Khi iPad ngủ, số giây có thể tăng.</p>
 <script>
 function el(k){return document.getElementById(k)}
@@ -507,9 +595,21 @@ function show(s){
  card('Camera · Xem nhanh',c.active?c.fps_5s+' fps':'Đang nghỉ',c.active?'Tuổi ảnh · '+fmt(c.jpeg_age_ms,' ms'):'Mở camera để đo tốc độ',c.active&&!c.fps_5s)
  card('Wi-Fi · wlan0',s.wifi[0]==null?'Không đọc được':s.wifi[0]?'Đã kết nối':'Mất liên kết',s.wifi[1]==null?'Chưa có số đo tín hiệu':s.wifi[1]+' dBm',s.wifi[0]===false)
  card('Watchdog · NVT',s.watchdog?'Đã cấu hình':'Chưa bật','Giới hạn 60 giây',!s.watchdog)
- el('events').textContent=s.events.length?'':'Chưa có sự cố từ lúc khởi động dịch vụ'
- s.events.forEach(function(e){var row=document.createElement('div');row.textContent=new Date(e[0]*1000).toLocaleString()+' · '+e[1]+(e[2]?' · Đã phục hồi':' · Gián đoạn');el('events').appendChild(row)})
- el('stamp').textContent='v1.1.0 · Cập nhật lúc '+new Date().toLocaleTimeString();el('err').textContent=''
+ card('Lưu lịch sử Solar',s.history_ok==null?'Chờ kiểm tra':s.history_ok?'Có thể ghi':'Lỗi ghi · Thử lại sau 15 giây',s.history_last?'Mẫu đã lưu · '+new Date(s.history_last*1000).toLocaleString():'Chưa lưu mẫu',s.history_ok===false)
+ el('units').textContent=s.units.length?'':'Chưa đọc được cấu hình systemd';
+ s.units.forEach(function(u){
+  var row=document.createElement('div');row.style.padding='7px 0';
+  var running=u.active==='active';
+  row.style.color=running&&u.auto?'#a3efdc':'#ffca76';
+  row.textContent=u.name+' · '+(running?'Đang chạy':u.active)+' · '+(u.auto?(u.name==='nvt-wifi'?'Theo NVT':'Tự khởi động'):'Kiểm tra tự khởi động')+' · '+fmt(u.retries,' lần');
+  el('units').appendChild(row)
+ })
+ el('eventsNote').textContent=s.journal_ok===false?'Lỗi lưu nhật ký · Chỉ còn trong RAM':'Ghi thay đổi mỗi phút';
+ var events=el('events'),pos=events.scrollTop;
+ events.textContent=s.journal.length?'':'Chưa có sự kiện';
+ s.journal.forEach(function(e){var row=document.createElement('div');row.textContent=new Date(e[0]*1000).toLocaleString()+' · '+e[1]+(e[1]==='Khởi động dịch vụ NVT'?'':e[2]?' · Đã phục hồi':' · Gián đoạn');events.appendChild(row)})
+ events.scrollTop=pos;
+ el('stamp').textContent='v1.1.1 · Cập nhật lúc '+new Date().toLocaleTimeString();el('err').textContent=''
 }
 var busy=false;
 function read(){
@@ -533,11 +633,21 @@ def application(nvt,ip,html):
     async def startup(app):
         nonlocal client
         async with ClientSession(timeout=ClientTimeout(total=25),cookie_jar=DummyCookieJar()) as client:
+            if os.getenv('STATE_DIRECTORY'):
+                monitor.archive=await asyncio.to_thread(read_journal,monitor.path)
+                monitor.add([int(time.time()),'Khởi động dịch vụ NVT',True])
+                maintenance=asyncio.create_task(monitor.maintain())
+            else:
+                maintenance=None
             task=asyncio.create_task(solar.run(client,nvt))
             watcher=asyncio.create_task(monitor.watch(nvt,solar,task))
             try:
                 yield
             finally:
+                if maintenance:
+                    maintenance.cancel()
+                    await asyncio.gather(maintenance,return_exceptions=True)
+                    await monitor.flush()
                 watcher.cancel()
                 task.cancel()
                 await asyncio.gather(task,watcher,return_exceptions=True)
@@ -558,6 +668,8 @@ def application(nvt,ip,html):
             if path=='/health':
                 return web.Response(text=HEALTH,content_type='text/html',headers=common)
             report=health(nvt,solar,started,gateway)
+            report.update(units=monitor.units,journal=monitor.archive,journal_ok=monitor.disk_ok,
+                          history_ok=getattr(nvt,'history_ok',None),history_last=getattr(nvt,'history_last',None))
             report.update(wifi=monitor.wifi,events=monitor.events,watchdog=bool(os.getenv('WATCHDOG_USEC')))
             return web.json_response(report,headers=common)
         if path in mq_house.IMAGES and req.method in ('GET','HEAD'):
