@@ -139,3 +139,11 @@ Từ bản 1.0.9 dùng SSH chạy `git pull --ff-only && sudo python3 admin.py i
 - Chỉ nhập token khi ghép mới hoặc cập nhật. Đổi ID cần token MQ. Nếu ghép Gateway mới khi đã có MQ, nhập cả hai token. TX3 xác minh danh sách thiết bị trước khi lưu. Khi bật điều khiển, chỉ dùng Dashboard HTTP trên mạng nội bộ tin cậy.
 - Thêm tối đa ba camera phụ qua RTSP IPv4 riêng. Lưu và gỡ camera sẽ khởi động lại MediaMTX. Nguồn phụ mở theo yêu cầu, xem HLS tại http://IP-TX3:8888/cam2/ và tương tự cho cam3, cam4. C1C vẫn là camera nhận chuông. Kiểm tra hình trực tiếp sau khi lưu, trạng thái chạy của dịch vụ không xác nhận URL hoặc mật khẩu RTSP đúng.
 - Kiểm tra GitHub và xác nhận để cập nhật nhóm lan.py, server.py, dashboard.py, mq_house.py cùng commit main khi phiên bản LAN tăng. Các tệp chạy dưới dịch vụ người dùng động. Nếu kiểm tra khởi động lỗi, hệ thống thử khôi phục tệp cũ. Bộ cài, nvt-admin có quyền cao, phụ thuộc, dịch vụ systemd, MediaMTX, HTML đã tạo và HĐH cần cập nhật riêng. Không đưa trang quản trị ra Internet.
+
+### v1.1.1 · Theo dõi khởi động và bảo vệ luồng MQTT
+
+Từ ADMIN 1.1.0 chọn Kiểm tra GitHub rồi Cài phiên bản mới. Sau khi NVT chạy lại, mở /health hoặc tải lại /dashboard và kiểm tra LAN v1.1.1. Tiêu đề ADMIN vẫn là 1.1.0. Quá trình này chỉ cập nhật các module chạy trên TX3. Không đổi mật khẩu, quyền, cấu hình Wi-Fi, camera hay hệ điều hành.
+
+Trang /health đọc cấu hình tự khởi động của 6 dịch vụ mỗi phút qua systemd. nvt-wifi được nvt kéo lên qua Wants. NRestarts là số lần tự khởi động lại do systemd ghi nhận, không phải số lần mất điện. Cần thử khởi động thực tế để xác nhận thiết bị tự khởi động từ USB và lấy lại đúng IP.
+
+Nhật ký 64 sự kiện gần nhất lưu trong /var/lib/nvt/incidents.json, ghi khi có thay đổi, tối đa mỗi phút và khi dừng bình thường. Có thể mất sự kiện chưa ghi nếu mất điện. Thẻ Nhật ký trong RAM tại Admin vẫn hiển thị phiên hiện tại. Khi SQLite bận hoặc lỗi, luồng ghi riêng thử lại sau 15 giây với số liệu mới nhất. Không khôi phục toàn bộ mẫu bị thiếu trong thời gian lỗi.
