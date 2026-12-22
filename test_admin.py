@@ -133,3 +133,38 @@ class AdminTests(unittest.IsolatedAsyncioTestCase):
         r=await self.post('access',address=ip,role='remove',previous='control')
         self.assertEqual((await r.json())['clients'],{})
         self.assertEqual(a.obj(a.SESSION)['cookie'],s['cookie'])
+
+    def test_password_limits(self):
+        import install
+        a=self.a
+        for size in (7,129):
+            with self.assertRaises(ValueError):
+                a.key('x'*size,b'a'*16)
+        for size in (8,12,128):
+            pw='x'*size
+            self.assertEqual(a.crypt(pw,a.crypt(pw,b'test'),True),b'test')
+        with patch('builtins.input',side_effect=['1234567','Abcd1234','Abcd1234']),patch('builtins.print'):
+            self.assertEqual(install.ask_password(),'Abcd1234')
+
+    def test_password_change(self):
+        a=self.a
+        root=a.CAM.parent
+        auth=root/'admin.auth'
+        auth.write_bytes(b'y'*16+a.key('original-admin',b'y'*16))
+        (root/'nvt.json').write_text(json.dumps(dict(password='previous-web')))
+        config=a.obj(a.CAM)
+        config['authInternalUsers'][0]['pass']='previous-web'
+        a.CAM.write_text(json.dumps(config))
+        with patch.multiple(a,ROOT=root,AUTH=auth),patch('admin.ctl') as ctl,patch('admin.time.sleep'),patch('builtins.print'):
+            with patch('lan.masked_token',return_value='Admin123'):
+                a.change_password('admin')
+                self.assertEqual(auth.read_bytes()[16:],a.key('Admin123',auth.read_bytes()[:16]))
+            with patch('lan.masked_token',return_value='Web12345'):
+                a.change_password('web')
+            self.assertEqual(a.obj(root/'nvt.json')['password'],'Web12345')
+            self.assertEqual(a.obj(a.CAM)['authInternalUsers'][0]['pass'],'Web12345')
+            self.assertEqual(a.obj(a.CAM)['paths'],config['paths'])
+            ctl.side_effect=[RuntimeError,None]
+            with patch('lan.masked_token',return_value='Other123'),self.assertRaises(RuntimeError):
+                a.change_password('web')
+            self.assertEqual(a.obj(root/'nvt.json')['password'],'Web12345')
