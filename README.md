@@ -1,4 +1,4 @@
-# NVT Home Server · 0.1.0 thử nghiệm
+# NVT Home Server · 0.2.0 thử nghiệm
 
 Bộ cài dịch vụ cho Linux ARM64 đã chạy trên microSD. Chưa thử trên TX3 Mini thật. Không kèm firmware, image, DTB hoặc công cụ ghi eMMC.
 
@@ -60,3 +60,10 @@ mosquitto_sub -h 127.0.0.1 -t nvt/dashboard/camera -C 1
 Mở terminal thứ hai gửi chuông thử. Kiểm tra phát HLS trên iPad, WebRTC trên trình duyệt mới, ngắt rồi nối mạng camera, kiểm tra lịch sử sau reboot. Che thông tin nhạy cảm trước khi chia sẻ log. Sao lưu /var/lib/nvt/history.db khi đã dừng nvt. Dừng và tắt tự chạy bằng `sudo systemctl disable --now nvt nvt-camera mosquitto` trên box chuyên dụng.
 
 systemd bật dịch vụ khi Linux đã boot. Thử tắt máy đúng cách rồi ngắt và cấp lại nguồn để xác minh box tự bật và chọn SD. Theo dõi nhiệt, bộ nhớ, dung lượng và video ít nhất 24 giờ trước khi dùng thường xuyên.
+
+
+## MJPEG cho iPad
+
+Trên máy đã cài từ đầu đọc USB, chạy `sudo python3 install.py --upgrade-preview --usb-root-uuid UUID` với UUID ext4 của phân vùng gốc. Giữ nguyên các tệp JSON. Dịch vụ nvt đọc thêm cấu hình camera qua systemd và dùng PyAV cùng Pillow. Mở trang 8080 và chọn Xem MJPEG. Luồng /camera.mjpg dùng xác thực NVT, 640×360, khoảng 5 hình/giây, không âm thanh. Trang tự làm mới luồng mỗi phút. Khi bật tự mở theo chuông, trang dùng MJPEG trong 30 giây.
+
+Tối đa hai lượt xem MJPEG đồng thời dùng chung một kết nối RTSP bổ sung tới C1C. Nếu camera giới hạn kết nối hoặc TX3 giải mã không kịp, đóng MJPEG và chọn HLS. Kiểm tra tải bằng htop và so thời gian với EZVIZ. Độ trễ và thời gian mở lần đầu phụ thuộc thiết bị.
