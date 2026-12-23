@@ -163,3 +163,13 @@ Cập nhật bằng SSH với `git pull --ff-only && sudo python3 admin.py insta
 ### v1.1.4 · Đổi mật khẩu trên trang Admin HTTPS
 
 Cài qua SSH như v1.1.3 để cập nhật cả dịch vụ Admin. Trên trang quản trị cổng 8445, chọn Đổi mật khẩu, chọn tài khoản, nhập lại mật khẩu Admin hiện tại rồi nhập mật khẩu mới hai lần. Admin dùng 8–128 ký tự ASCII in được. Dashboard và luồng camera NVT dùng chung 8–96 chữ cái ASCII hoặc chữ số. Chọn mật khẩu khác cả hai mật khẩu hiện tại. Sau khi đổi, đăng nhập lại. Đổi mật khẩu Dashboard sẽ khởi động lại các dịch vụ liên quan. Mật khẩu SSH và EZVIZ giữ nguyên.
+
+### Admin 1.1.5 · Kho tiện ích và ngữ cảnh
+
+Cài bằng SSH trong thư mục NVT-Home-Server trên USB hiện tại với `git pull --ff-only && sudo python3 admin.py install "$(findmnt -no UUID /)"`. Trang Admin HTTPS cổng 8445 hiển thị 1.1.5, LAN vẫn là 1.1.4. Cài bản này chỉ thêm các unit systemd dùng theo yêu cầu, không tự cài tiện ích.
+
+- Kho cho phép cài, nâng cấp và gỡ vnStat hoặc smartmontools nếu nguồn APT đã cấu hình có gói tương ứng. Cài gói có thể tự chạy dịch vụ theo mặc định của hệ điều hành. Gỡ bằng dpkg giữ lại cấu hình. Không tháo ổ hoặc tắt nguồn trong khi cập nhật. Khi gặp lỗi xem nhật ký bằng `sudo journalctl -u nvt-tool-vnstat-install.service -n 30` và thay tên gói, thao tác cho phù hợp.
+- Node-RED, Tailscale, Samba, go2rtc, Grafana, Zigbee2MQTT và AdGuard Home cần cài riêng theo dịch vụ systemd tương ứng. Có thể chạy, dừng, khởi động lại, đổi chế độ tự khởi động và xem số liệu khi systemd cung cấp. Liên kết dùng cổng mặc định, hãy kiểm tra cấu hình thực tế. Không quản lý container.
+- Ngữ cảnh chạy trong nvt-admin. Tải thiết bị, chọn công tắc và ngày trong tuần, lưu rồi kích hoạt. Mỗi lần sửa sẽ tắt ngữ cảnh đó. Chỉ chọn thiết bị an toàn, tránh cổng, khóa hay tải cần giám sát. Bộ lọc tên và cấu hình Gateway không nhận biết được mọi thiết bị. Không tạo lịch đối nghịch cùng kênh.
+- Chọn giờ Việt Nam, chuông cửa hoặc ngưỡng công suất MPPT. Sự kiện chuông có hiệu lực dưới 10 giây. Ngưỡng dùng mẫu dưới 15 giây trong 30 giây liên tục, kích hoạt một lần mỗi đợt và cách nhau ít nhất 5 phút. Không chạy bù lịch đã qua. Ngữ cảnh yêu cầu Internet và Gateway hoạt động, độc lập với quyền HTTP của iPad. Khi ghép lại Gateway hãy tắt rồi kích hoạt lại sau khi kiểm tra kênh. Đã gửi lệnh không xác nhận trạng thái vật lý.
+- Tối đa 32 ngữ cảnh, lưu tại /opt/nvt/scenes.json, chưa nằm trong bản sao cấu hình Admin. Không ghi mật khẩu hoặc token vào tên ngữ cảnh.
