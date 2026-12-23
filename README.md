@@ -173,3 +173,11 @@ Cài bằng SSH trong thư mục NVT-Home-Server trên USB hiện tại với `g
 - Ngữ cảnh chạy trong nvt-admin. Tải thiết bị, chọn công tắc và ngày trong tuần, lưu rồi kích hoạt. Mỗi lần sửa sẽ tắt ngữ cảnh đó. Chỉ chọn thiết bị an toàn, tránh cổng, khóa hay tải cần giám sát. Bộ lọc tên và cấu hình Gateway không nhận biết được mọi thiết bị. Không tạo lịch đối nghịch cùng kênh.
 - Chọn giờ Việt Nam, chuông cửa hoặc ngưỡng công suất MPPT. Sự kiện chuông có hiệu lực dưới 10 giây. Ngưỡng dùng mẫu dưới 15 giây trong 30 giây liên tục, kích hoạt một lần mỗi đợt và cách nhau ít nhất 5 phút. Không chạy bù lịch đã qua. Ngữ cảnh yêu cầu Internet và Gateway hoạt động, độc lập với quyền HTTP của iPad. Khi ghép lại Gateway hãy tắt rồi kích hoạt lại sau khi kiểm tra kênh. Đã gửi lệnh không xác nhận trạng thái vật lý.
 - Tối đa 32 ngữ cảnh, lưu tại /opt/nvt/scenes.json, chưa nằm trong bản sao cấu hình Admin. Không ghi mật khẩu hoặc token vào tên ngữ cảnh.
+
+### Dashboard LAN 2.0.0 · Tab cho iPad
+
+Cập nhật ứng dụng NVT trong Admin bằng Kiểm tra GitHub, sau đó tải lại /dashboard trên cổng 8080. Phiên bản Admin độc lập. Không thay đổi giao diện HTTPS 8443 hoặc 8444.
+
+Vào Cài đặt → Tab Dashboard → Thêm bộ gợi ý → Lưu. Khi không có tab phụ, Dashboard dùng toàn bộ diện tích cũ. Có thể thêm tối đa 12 tab, đổi tên, sắp xếp, chọn bố cục và nhóm thiết bị. Thiết lập phòng trong Nhóm và sắp xếp thiết bị. Tab camera mở luồng khi đang xem. Tự trở về Nhà mình sau 1, 3 hoặc 5 phút là tùy chọn trên từng máy. Chỉ giữ Nhà mình rồi Lưu để bỏ thanh tab. Hoàn tác lần lưu dùng được trong phiên trang hiện tại.
+
+Tab lưu trong trình duyệt. Để chuyển sang máy khác, lưu rồi mở lại Tab Dashboard và chọn Chia sẻ bản đã lưu trên thiết bị có quyền điều khiển. Trên iPad chọn Tải từ TX3. Đây là một bản chung tại /var/lib/nvt/dashboard-tabs.json, không gồm PIN, token, phân phòng, lựa chọn yêu thích hay thời gian tự trở về. Việc tải thay thế danh sách tab cục bộ. Quyền truy cập từng máy vẫn do Admin cấp.
