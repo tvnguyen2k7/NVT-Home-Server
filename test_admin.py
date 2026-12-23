@@ -168,3 +168,25 @@ class AdminTests(unittest.IsolatedAsyncioTestCase):
             with patch('lan.masked_token',return_value='Other123'),self.assertRaises(RuntimeError):
                 a.change_password('web')
             self.assertEqual(a.obj(root/'nvt.json')['password'],'Web12345')
+
+    async def test_https_password(self):
+        a=self.a
+        root=a.CAM.parent
+        auth=root/'admin.auth'
+        auth.write_bytes(b'x'*16+a.key(self.pw,b'x'*16))
+        (root/'nvt.json').write_text(json.dumps(dict(password='dummy')))
+        cam=a.obj(a.CAM)
+        cam['authInternalUsers'][0]['pass']='dummy'
+        a.CAM.write_text(json.dumps(cam))
+        with patch.multiple(a,ROOT=root,AUTH=auth),patch('admin.ctl') as ctl,patch('admin.time.sleep'):
+            async def change(pw,new,kind='admin',confirm=None):
+                return (await self.post('passwd',password=pw,kind=kind,new=new,confirm=confirm or new)).status
+            self.assertEqual(await change('incorrect','Valid123'),401)
+            self.assertEqual(await change(self.pw,'short12'),400)
+            self.assertEqual(await change(self.pw,'Valid123',confirm='mismatch'),400)
+            self.assertEqual(await change(self.pw,'Valid123'),200)
+            ctl.assert_not_called()
+            self.assertEqual(await change(self.pw,'Other123'),401)
+            self.assertEqual(await change('Valid123','Other123','web'),200)
+            self.assertNotIn('nvt-admin.service',ctl.call_args_list[0].args)
+            self.assertEqual(a.obj(a.CAM)['authInternalUsers'][0]['pass'],'Other123')
