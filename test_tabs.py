@@ -26,3 +26,19 @@ class Tabs(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(await (await c.get('/lan/tabs',headers=h)).json(),items)
                     acl['cookie']=''
                     self.assertEqual((await c.get('/lan/tabs',headers=h)).status,401)
+
+    def test_custom_grids(self):
+        import lan
+        tile=dict(kind='cards',x=0,y=0,w=12,h=16,ref='',text='',color='#193b54',font=16,alpha=100,radius=18)
+        note=dict(tile,kind='note',x=12,text='Ghi chú')
+        tab=dict(name='Nhà',type='devices',filter='',cols=2,size=60,grid=[tile,note])
+        payload=dict(tabs=[tab],home=[tile,note])
+        self.assertEqual(lan.check_tabs(payload),payload)
+        for invalid in [dict(note,x=11),dict(note,w=13),dict(note,kind='cards'),
+                        dict(note,kind='photo',ref='https://example.com/'),
+                        dict(note,alpha=0),dict(note,color='url(fake)'),dict(note,x=True)]:
+            with self.assertRaises(ValueError):
+                lan.check_tabs(dict(payload,home=[tile,invalid]))
+        with self.assertRaises(ValueError):
+            lan.check_tabs([dict(tab,grid=[])])
+        self.assertEqual(lan.check_tabs([]),[])
