@@ -54,7 +54,7 @@ def write(path,data,mode=0o600):
             f.flush()
             os.fsync(f.fileno())
             os.fchmod(f.fileno(),mode)
-            if path==SESSION:
+            if path in (SESSION,STATE/'members.json'):
                 st=STATE.stat()
                 os.fchown(f.fileno(),st.st_uid,st.st_gid)
             os.replace(f.name,path)
@@ -604,6 +604,90 @@ class Scenes:
             self.message='Kiểm tra trạng thái và nhật ký systemd của '+CATALOG[name][0]
 
 
+def members():
+    path=STATE/'members.json'
+    return obj(path) if path.exists() else {'users':{},'host':''}
+
+def account_view():
+    db=members()
+    rows=[]
+    for username,user in db['users'].items():
+        rows.append(dict(name=username,**{k:user[k] for k in ('edit','camera','scope','allowed')}))
+    devices=[]
+    for path in STATE.glob('login-*.json'):
+        try:
+            entry=obj(path)
+            user=db['users'].get(entry['name'])
+            if user and entry['epoch']==user['epoch'] and entry['expires']>time.time():
+                devices.append(dict(id=entry['id'],name=entry['name'],label=entry['label'],expires=entry['expires']))
+        except (OSError,ValueError,KeyError,TypeError):
+            continue
+    return dict(users=rows,host=db['host'],sessions=devices)
+
+def manage_account(d,secret,webpassword):
+    db=members()
+    op=d['op']
+    users=db['users']
+    if op=='host':
+        host=d['host'].strip().lower()
+        if host and (len(host)>253 or not re.fullmatch(r'(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?[.])+[a-z]{2,63}',host)):
+            raise ValueError('Cần tên miền, không kèm đường dẫn.')
+        db['host']=host
+    elif op=='kick':
+        for path in STATE.glob('login-*.json'):
+            try:
+                if obj(path)['id']==d['id']:
+                    path.unlink(missing_ok=True)
+                    break
+            except (OSError,ValueError,KeyError):
+                continue
+        return account_view()
+    else:
+        name=d['name'].strip().lower()
+        if not re.fullmatch('[a-z0-9][a-z0-9_.-]{2,31}',name):
+            raise ValueError('Tên đăng nhập cần 3–32 ký tự.')
+        if op=='delete':
+            del users[name]
+        elif op=='kickAll':
+            users[name]['epoch']=secrets.token_hex(16)
+        elif op in ('create','edit'):
+            if (op=='edit')!=(name in users) or (op=='create' and len(users)>=24):
+                raise ValueError('Kiểm tra tên tài khoản và giới hạn 24 người.')
+            u=users.get(name,{'uid':secrets.token_hex(16)})
+            pw=d.get('new','')
+            if pw or op=='create':
+                if not isinstance(pw,str) or not 8<=len(pw)<=128 or not pw.strip() or pw!=d.get('confirm') or pw==webpassword or hmac.compare_digest(key(pw,secret[:16]),secret[16:]):
+                    raise ValueError('Nhập trùng hai lần, từ 8–128 ký tự, khác mật khẩu hệ thống.')
+                salt=os.urandom(16)
+                u['auth']=(salt+key(pw,salt)).hex()
+            if (d['scope'] not in ('view','select','all') or type(d['edit']) is not bool or type(d['camera']) is not bool or
+                not isinstance(d['allowed'],list) or len(d['allowed'])>128 or
+                not all(isinstance(k,str) and re.fullmatch('[0-9a-f]{64}',k) for k in d['allowed'])):
+                raise ValueError('Kiểm tra quyền thiết bị.')
+            if d['scope']=='select' and not d['allowed']:
+                raise ValueError('Chọn kênh được điều khiển.')
+            u.update(epoch=secrets.token_hex(16),edit=d['edit'],camera=d['camera'],scope=d['scope'],
+                     allowed=d['allowed'] if d['scope']=='select' else [])
+            users[name]=u
+        else:
+            raise ValueError
+    data=json.dumps(db).encode()
+    if len(data)>125000:
+        raise ValueError('Danh sách quyền quá dài.')
+    write(STATE/'members.json',data)
+    return account_view()
+
+async def account_channels():
+    data=await gateway(obj(SESSION)['cookie'],'/state')
+    options={}
+    for device in data['devices']:
+        for cap in device['caps']:
+            fields=[device['platform'],device['id'],cap['id']]
+            code=hashlib.sha256(json.dumps(fields).encode()).hexdigest()
+            options[code]=str(device.get('name') or device['id'])+' · '+str(cap.get('name') or cap['id'])+' ('+device['platform']+')'
+    return options
+
+
 def app(ip,password,secret):
     scenes=Scenes()
     site=web.Application(client_max_size=100000)
@@ -674,6 +758,13 @@ def app(ip,password,secret):
                 return reply(401,error='Sai mật khẩu quản trị.')
             action=d.get('action')
             try:
+                if action=='account':
+                    if d['op']=='channels':
+                        return reply(caps=await account_channels())
+                    try:
+                        return reply(accounts=await asyncio.to_thread(manage_account,d,secret,password))
+                    except ValueError as err:
+                        return reply(400,error=str(err) or 'Kiểm tra thông tin tài khoản.')
                 if action=='scene':
                     try:
                         return reply(**await scenes.manage(d))
@@ -704,7 +795,7 @@ def app(ip,password,secret):
                         ticket=secrets.token_urlsafe(32)
                         tickets[ticket]=now+310
                     cfg=obj(SESSION) if SESSION.exists() else {}
-                    return reply(**await overview(ip,password),**scenes.view(),tools=await asyncio.to_thread(catalogue),services=await asyncio.to_thread(service_status),
+                    return reply(accounts=await asyncio.to_thread(account_view),**await overview(ip,password),**scenes.view(),tools=await asyncio.to_thread(catalogue),services=await asyncio.to_thread(service_status),
                         history=history,archives=archives(),archiveError=health['error'],ticket=ticket,
                         ids=cfg.get('ids',[]),cameras=list(cameras()),caller=req.remote,
                         clients=cfg.get('clients',{}),paired=bool(cfg.get('cookie')))
@@ -804,7 +895,7 @@ a{color:#88ead8;display:inline-block;margin:0 16px 6px 0}button:hover{filter:bri
 #days115{display:flex;flex-wrap:wrap;gap:12px;margin-top:16px}#days115 input{width:auto}
 .card115{background:#091c2b;border:1px solid #284758;border-radius:14px;padding:14px;margin:6px 0;overflow-wrap:anywhere}
 .card115 button{font-size:14px;padding:10px}.card115 a,summary{cursor:pointer;color:#78e7d2}
-</style><small>NVT HOME SERVER &nbsp; / &nbsp; TX3 MINI &nbsp; / &nbsp; ADMIN 1.1.5</small><h1>Quản trị máy chủ</h1>
+</style><small>NVT HOME SERVER &nbsp; / &nbsp; TX3 MINI &nbsp; / &nbsp; ADMIN 2.2.0</small><h1>Quản trị máy chủ</h1>
 <section id="login"><label>Mật khẩu quản trị HTTPS<input id="pw" type="password" autocomplete="current-password"></label><button id="enter">Đăng nhập</button></section>
 <div id="note" role="status"></div>
 <main id="panel" hidden>
@@ -812,6 +903,23 @@ a{color:#88ead8;display:inline-block;margin:0 16px 6px 0}button:hover{filter:bri
 <button id="refresh">Làm mới</button><button class="alt" id="exit">Đăng xuất</button></section>
 <section><h2>Dịch vụ</h2><p>Chọn dịch vụ cần khởi động lại. Kết nối liên quan sẽ gián đoạn ngắn.</p>
 <div id="services"></div></section>
+<section class="wide"><h2>Tài khoản Dashboard</h2>
+<p><a id="url22" target="_blank" rel="noopener">Mở Dashboard HTTPS ↗</a> · Chỉ áp dụng trên cổng 8446. Quyền iPad cũ và mật khẩu Admin độc lập.</p>
+<div id="users22"></div><details id="form22"><summary>Thêm hoặc sửa tài khoản</summary>
+<div class="form115">
+<label>Tên đăng nhập<input id="name22" autocomplete="off" maxlength="32" placeholder="3–32 ký tự a-z, 0-9, dấu chấm, gạch"></label>
+<label>Mật khẩu mới<input id="pass22" type="password" autocomplete="new-password" maxlength="128" placeholder="8–128 ký tự"></label>
+<label>Xác nhận<input id="again22" type="password" autocomplete="new-password" maxlength="128"></label>
+<label>Điều khiển thiết bị<select id="scope22"><option value="view">Chỉ xem</option><option value="select">Theo kênh</option><option value="all">Tất cả, gồm cả cổng</option></select></label>
+<label><input type="checkbox" id="cam22" style="width:auto"> Xem camera và chuông</label>
+<label><input type="checkbox" id="ed22" style="width:auto"> Sửa và lưu giao diện riêng</label></div>
+<p>Tất cả tài khoản xem được trạng thái thiết bị và điện mặt trời. Khi sửa, để trống mật khẩu để giữ nguyên. Lưu quyền sẽ đăng xuất tài khoản trên mọi máy.</p>
+<div id="choose22" hidden><button id="fetch22">Tải kênh từ Gateway</button><div class="form115" id="caps22"></div></div>
+<button id="save22">Lưu tài khoản</button><button class="alt" id="clear22">Hủy</button></details>
+<h3>Phiên đăng nhập</h3><div id="sessions22"></div>
+<details><summary>Truy cập qua Cloudflare Tunnel</summary>
+<p>Chỉ khai báo tên miền sau khi đã bảo vệ bằng Cloudflare Access. Cài đặt này không tạo đường hầm. Để trống để tắt tên miền.</p>
+<input id="host22" placeholder="home.example.com"><button id="remote22">Lưu tên miền</button></details></section>
 <section class="wide"><h2>Ngữ cảnh tự động</h2>
 <p>TX3 chạy theo giờ Việt Nam kể cả khi đóng trình duyệt. Mỗi ngữ cảnh điều khiển một kênh qua Gateway. Chỉ chọn công tắc an toàn để chạy tự động.</p>
 <div id="sceneRows"></div><p id="sceneErr"></p>
@@ -944,8 +1052,46 @@ el('changePass').onclick=function(){
  if(!el('currentPass').value){el('note').textContent='Nhập lại mật khẩu Admin hiện tại.';return}
  run('passwd',{kind:el('kind').value,password:el('currentPass').value,new:el('newPass').value,confirm:el('confirmPass').value})
 };
-function logout(){options115={};editScene({});el('sceneRows').textContent=el('store115').textContent='';clearPass();el('aclRows').textContent='';el('addr').value='';el('role').value='view';ticket='';loaded=false;['source','gw','mq','ids','ipad'].forEach(function(k){el(k).value=''}) ;password='';sha='';el('pw').value=el('pass').value=el('file').value='';el('panel').hidden=true;el('login').hidden=false;el('note').textContent='';el('update').hidden=true;clearTimeout(expiry)}
-function draw(d){show115(d);
+var allowed22=[];
+el('url22').href='https://'+location.hostname+':8446/';
+function accountForm22(u){
+ el('name22').value=u?u.name:'';el('name22').disabled=!!u;el('pass22').value=el('again22').value='';
+ el('cam22').checked=!!(u&&u.camera);el('ed22').checked=!!(u&&u.edit);
+ el('scope22').value=u?u.scope:'view';allowed22=u?u.allowed.slice():[];
+ el('caps22').textContent='';el('scope22').onchange();el('form22').open=!!u
+}
+function accounts22(data){
+ if(!data)return;
+ var list=el('users22'),sessions=el('sessions22');list.textContent=sessions.textContent='';
+ if(!loaded)el('host22').value=data.host;
+ data.users.forEach(function(u){
+  var row=add115(list,'div','');row.className='card115';add115(row,'b',u.name);
+  add115(row,'p',({view:'Chỉ xem',select:u.allowed.length+' kênh',all:'Tất cả thiết bị'})[u.scope]+(u.camera?' · Camera':'')+(u.edit?' · Sửa giao diện':''));
+  add115(row,'button','Sửa',function(){accountForm22(u);el('form22').scrollIntoView()});
+  add115(row,'button','Đăng xuất mọi máy',function(){if(confirm('Đăng xuất '+u.name+'?'))run('account',{op:'kickAll',name:u.name})});
+  add115(row,'button','Xóa',function(){if(confirm('Xóa tài khoản '+u.name+'?'))run('account',{op:'delete',name:u.name})})
+ });
+ if(!data.sessions.length)add115(sessions,'p','Chưa có phiên đang hoạt động');
+ data.sessions.forEach(function(s){var row=add115(sessions,'div','');add115(row,'span',s.name+' · '+s.label+' · đến '+new Date(s.expires*1000).toLocaleString()+' ');add115(row,'button','Thu hồi',function(){run('account',{op:'kick',id:s.id})})})
+}
+el('scope22').onchange=function(){el('choose22').hidden=this.value!=='select'};
+el('clear22').onclick=function(){accountForm22(null)};
+el('remote22').onclick=function(){run('account',{op:'host',host:el('host22').value})};
+el('fetch22').onclick=function(){run('account',{op:'channels'})};
+el('save22').onclick=function(){
+ if(el('scope22').value==='all'&&!confirm('Cho phép điều khiển mọi thiết bị, kể cả cổng và cửa?'))return;
+ run('account',{op:el('name22').disabled?'edit':'create',name:el('name22').value,new:el('pass22').value,confirm:el('again22').value,edit:el('ed22').checked,camera:el('cam22').checked,scope:el('scope22').value,allowed:allowed22})
+};
+function caps22(data){
+ var box=el('caps22');box.textContent='';
+ Object.keys(data).forEach(function(id){
+  var row=add115(box,'label',''),b=add115(row,'input','');b.type='checkbox';b.style.width='auto';b.checked=allowed22.indexOf(id)>=0;
+  b.onchange=function(){allowed22=allowed22.filter(function(k){return k!==id});if(b.checked)allowed22.push(id)};
+  add115(row,'span',data[id])
+ })
+}
+function logout(){accountForm22(null);el('users22').textContent=el('sessions22').textContent='';options115={};editScene({});el('sceneRows').textContent=el('store115').textContent='';clearPass();el('aclRows').textContent='';el('addr').value='';el('role').value='view';ticket='';loaded=false;['source','gw','mq','ids','ipad'].forEach(function(k){el(k).value=''}) ;password='';sha='';el('pw').value=el('pass').value=el('file').value='';el('panel').hidden=true;el('login').hidden=false;el('note').textContent='';el('update').hidden=true;clearTimeout(expiry)}
+function draw(d){accounts22(d.accounts);show115(d);
  refreshView(d);el('stamp').textContent='Mẫu mỗi phút · Lưu trong RAM · Làm mới 15 giây · '+new Date().toLocaleTimeString();var h=d.health,c=h.camera||{};
  el('panel').hidden=false;el('login').hidden=true;el('pw').value='';
  el('ver').textContent='LAN v'+d.version;
@@ -967,6 +1113,7 @@ async function run(action,extra,auto){
  var a=document.createElement('a');a.href=URL.createObjectURL(await r.blob());a.download='TX3-'+Date.now()+'.nvt';document.body.appendChild(a);a.click();a.remove();setTimeout(function(){URL.revokeObjectURL(a.href)},60000)
  }else{
  var d=await r.json();
+ if(action==='account'){if(d.caps)caps22(d.caps);else{accounts22(d.accounts);if(['create','edit','delete'].indexOf(extra.op)>=0)accountForm22(null)}el('note').textContent='Đã cập nhật.';return}
  if(action==='tool'){el('toolNote').textContent=el('note').textContent='Đã tiếp nhận. Trạng thái cập nhật sau 15 giây.';return}
  if(action==='scene'){if(extra.op==='save'||extra.op==='delete')editScene({});show115(d);el('note').textContent=d.options?'Đã tải '+Object.keys(d.options).length+' kênh.':extra.op==='save'?'Đã lưu ở trạng thái tắt.':'Đã cập nhật ngữ cảnh.';return}
  if(action==='passwd'&&d.done){logout();el('note').textContent='Đã đổi mật khẩu. Vui lòng đăng nhập lại.';return}
@@ -978,7 +1125,7 @@ async function run(action,extra,auto){
  }
  if(!auto)el('note').textContent=action==='access'?'Đã lưu quyền. Tải lại Dashboard trên thiết bị vừa cấp quyền.':action==='status'?'Dữ liệu lúc '+new Date().toLocaleTimeString():'Đã hoàn tất. Nhấn Làm mới để xem trạng thái.'
  }catch(e){el('note').textContent=e.message}
- finally{busy=false;if(action==='passwd')clearPass();if(!auto){if(action==='configure'){el('gw').value=el('mq').value=''}if(action==='camera')el('source').value='';if(action==='backup'||action==='restore')el('pass').value='';expiryAt=Date.now()+300000;expiry=setTimeout(logout,300000)}}
+ finally{busy=false;if(action==='account')el('pass22').value=el('again22').value='';if(action==='passwd')clearPass();if(!auto){if(action==='configure'){el('gw').value=el('mq').value=''}if(action==='camera')el('source').value='';if(action==='backup'||action==='restore')el('pass').value='';expiryAt=Date.now()+300000;expiry=setTimeout(logout,300000)}}
 }
 el('enter').onclick=el('refresh').onclick=function(){run('status')};
 el('pw').onkeydown=function(e){if(e.key==='Enter')run('status')};
@@ -1139,8 +1286,8 @@ def setup(identifier):
             sys.exit('Cần mật khẩu riêng, đủ dài và nhập trùng khớp.')
         salt=os.urandom(16)
         write(AUTH,salt+key(pw,salt))
-    if version(read(Path(__file__).with_name('lan.py'))) < (1,1,4):
-        sys.exit('Cần Dashboard LAN từ v1.1.4')
+    if version(read(Path(__file__).with_name('lan.py'))) < (2,2,0):
+        sys.exit('Cần Dashboard LAN từ v2.2.0')
     lan.install_lan(identifier)
     install.write(ROOT/'admin.py',Path(__file__).read_bytes(),0o600)
     setup_addons(install)
