@@ -58,7 +58,7 @@ function pair(){
     html=html.replace("function send(d,c,value){","function send(d,c,value){if(!state.lanControl)return msg('Điều khiển đang tắt trên HTTP');")
     html=html.replace("b.disabled=!!test||demo||!a", "b.disabled=!state.lanControl||!!test||demo||!a")
     html=html.replace("b.textContent=test||demo?", "b.textContent=!state.lanControl?'Chỉ xem':test||demo?")
-    html=html.replace('v1.0.1 · Camera','v2.0.0 · Camera')
+    html=html.replace('v1.0.1 · Camera','v2.1.0 · Camera')
     html=html.replace('</style>','''
 #cards button[data-a],#openGate{touch-action:manipulation}
 #cards button[data-a]:active,#openGate:active{transform:scale(.94);filter:brightness(1.45)}
@@ -157,14 +157,42 @@ def tab_page(html):
 .row20 input,.row20 select,.row20 button{margin:3px;min-height:44px;width:auto;max-width:98%}
 .row20 select{font:inherit;background:#163448;color:white;padding:7px;border:1px solid #436372;border-radius:9px}
 .row20 input{max-width:175px}
+#tools21{position:fixed;top:1px;left:0;right:0;background:#092031;z-index:3;white-space:nowrap;overflow-x:auto;padding:3px;-webkit-overflow-scrolling:touch}
+#tools21 button,#lib21 button,#devices21 button{padding:8px 11px;margin:1px 3px;min-height:42px}
+#save21{background:#77ead2;color:#092334}
+#remove21{color:#ffb399}
+#fields21 label{display:block;margin:12px 0}
+#fields21 input{width:100%;height:38px;display:block}
+#fields21 b{color:#77ead2;overflow-wrap:break-word}
+body.edit21 #nav20,body.edit21 header{pointer-events:none;visibility:hidden}
+body.edit21 #board>*:not(.mask21){pointer-events:none}
+body.edit21:not(.preview21) #board{background-image:linear-gradient(90deg,#a0f6ff30 1px,transparent 1px),linear-gradient(#a0f6ff30 1px,transparent 1px);background-size:4.166667% 6.25%}
+body.edit21[data-ipad=yes] #tools21{top:20px}
+#board .mask21{position:absolute;z-index:2;border:2px dashed #a8dcedaa;background:#12273722;touch-action:none;cursor:move;border-radius:12px;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}
+.mask21 span,.mask21 b{position:absolute;top:0;left:0;padding:6px 10px;border-radius:8px;background:#17364e;color:white;font-size:14px}
+.mask21 b{left:auto;top:auto;bottom:0;right:0;font-size:22px;cursor:nwse-resize;padding:8px 13px}
+#board .chosen21{border:2px solid #77ead2;z-index:3}
+.chosen21 b,.chosen21 span{background:#77ead2;color:#071923}
+#board .bad21{border-color:#ff8860;background:#ff603555}
+#board .style21{border-radius:var(--radius21)!important;opacity:var(--alpha21);background-color:var(--color21)!important;font-size:var(--font21);overflow:auto}
+#board .extra21{position:absolute;display:flex;flex-direction:column;justify-content:center;align-items:center;text-align:center;white-space:pre-line;overflow-wrap:break-word;word-break:break-word;padding:6px}
+.extra21 article{width:100%;min-height:100%;overflow:auto}
+.extra21 canvas{height:62%;width:96%;margin-top:6px}
+#board #cards.style21{overflow:auto}
+body.edit21 #board{isolation:isolate}
+
 </style>""",1)
     for old,new in [
-        ('<button id=smart8>', '<button id=edit20>Tab Dashboard</button><button id=smart8>'),
-        ("$('smart8').onclick=", "$('edit20').onclick=function(){editor20()};$('smart8').onclick="),
-        ("function begin(){","function begin(){go20(0);"),
+        ("if(editing||!ready(d)||value", "if((work21&&pop!=='cam')||editing||!ready(d)||value"),
+        ("$('cards').onclick=function(e){var b=", "singles21(list);$('cards').onclick=function(e){if(work21)return;var b="),
+        ("function layout(){","function layout(){clear21();"),
+
+        ('<button id=smart8>', '<button id=design21>Chỉnh trang hiện tại</button><button id=edit20>Tab Dashboard</button><button id=smart8>'),
+        ("$('smart8').onclick=", "$('design21').onclick=start21;$('edit20').onclick=function(){editor20()};$('smart8').onclick="),
+        ("function begin(){","function begin(){go20(0);if(home21)return start21();"),
         ("split5(cfg.face);","place20();split5(cfg.face);"),
         ("!match8(k,ex8.filter)","!match8(k,current20()?current20().filter:ex8.filter)"),
-        ("Math.min(cfg.cols,cfg.widths[k]||1)","Math.min(current20()?cols20:cfg.cols,cfg.widths[k]||1)"),
+        ("Math.min(cfg.cols,cfg.widths[k]||1)","Math.min((current20()||activeGrid21())?cols20:cfg.cols,cfg.widths[k]||1)"),
         ("$('cam').hidden||cfg.standbyOnly||cfg.mode==='calendar'", "$('cam').hidden||(!live20()&&(cfg.standbyOnly||cfg.mode==='calendar'))"),
         ('layout();render();weather();forecast();if(demo)', TABS_JS+'\nlayout();render();weather();forecast();if(demo)')]:
         if old not in html:
@@ -174,6 +202,232 @@ def tab_page(html):
 
 
 TABS_JS=r"""var pages20=[],active20=0,scroll20=[],draft20,undo20=null,last20=Date.now(),cols20=1;
+var home21=null,work21=null,selection21=0,history21=[],redo21=[],preview21=false,drag21=null;
+var names21={pv:'MQ Solar',calendar:'Lịch âm dương',weather:'Thời tiết',cam:'Camera cổng',cards:'Nhóm thiết bị',clock:'Đồng hồ',analog:'Đồng hồ kim',photo:'Ảnh cá nhân',note:'Văn bản',health:'Trạng thái TX3',chart:'Công suất 24 giờ',device:'Công tắc'};
+var native21=['pv','calendar','weather','cam','cards'];
+function activeGrid21(){return editing?null:work21||(active20?current20().grid:home21)}
+function clash21(a,b){return a.x<b.x+b.w&&b.x<a.x+a.w&&a.y<b.y+b.h&&b.y<a.y+a.h}
+function fits21(a){return a.x>=0&&a.y>=0&&a.w>=4&&a.h>=2&&a.x+a.w<=24&&a.y+a.h<=16}
+function gridValid21(g){
+ if(g==null)return true;
+ return Array.isArray(g)&&g.length>0&&g.length<=18&&g.every(function(t,i){
+  return t&&typeof t.kind==='string'&&Object.prototype.hasOwnProperty.call(names21,t.kind)&&typeof t.text==='string'&&t.text.length<=180&&typeof t.ref==='string'&&(t.kind==='photo'?t.ref.length<=200000&&/^data:image[/]jpeg;base64,[A-Za-z0-9+/]+=*$/.test(t.ref):t.ref.length<=256)&&/^#[0-9a-f]{6}$/i.test(t.color)&&[t.x,t.y,t.w,t.h,t.font,t.alpha,t.radius].every(Number.isInteger)&&t.font>=12&&t.font<=60&&t.alpha>=30&&t.alpha<=100&&t.radius>=0&&t.radius<=36&&fits21(t)&&!g.slice(0,i).some(function(q){return clash21(t,q)||(t.kind===q.kind&&(native21.indexOf(t.kind)>=0||(t.kind==='device'&&t.ref===q.ref)))})
+ })
+}
+function item21(kind,x,y,w,h){return {kind:kind,x:x,y:y,w:w,h:h,font:kind==='clock'?36:16,text:kind==='note'?'Nhà mình':'',ref:'',color:'#193b54',alpha:100,radius:18}}
+function copy21(v){return JSON.parse(JSON.stringify(v))}
+function base21(){
+ var b=$('board'),list=[];
+ native21.forEach(function(k){
+  var e=$(k);if(!e.offsetWidth||!e.offsetHeight)return;
+  var x=Math.round(e.offsetLeft*24/b.clientWidth),y=Math.round(e.offsetTop*16/b.clientHeight);
+  list.push(item21(k,x,y,Math.round((e.offsetLeft+e.offsetWidth)*24/b.clientWidth)-x,Math.round((e.offsetTop+e.offsetHeight)*16/b.clientHeight)-y))
+ });
+ return gridValid21(list)?list:[item21('pv',0,0,14,12),item21('weather',0,12,14,4),item21('calendar',14,0,10,8),item21('cards',14,8,10,8)]
+}
+function make21(parent,tag,cls,txt){
+ var el=document.createElement(tag);el.className=cls;if(txt!=null)el.textContent=txt;parent.appendChild(el);return el
+}
+function rect21(e,t){
+ var b=$('board'),w=b.clientWidth/24,h=b.clientHeight/16;
+ e.style.left=Math.round(t.x*w)+'px';e.style.top=Math.round(t.y*h)+'px';
+ e.style.width=Math.round(t.w*w-7)+'px';e.style.height=Math.round(t.h*h-7)+'px'
+}
+function widget21(t,i){return native21.indexOf(t.kind)>=0?$(t.kind):$('extra21_'+i)}
+function clear21(){
+ drag21=null;
+ Array.prototype.forEach.call(document.querySelectorAll('.extra21,.mask21'),function(e){e.remove()});
+ native21.forEach(function(k){var e=$(k);e.classList.remove('style21');e.style.removeProperty('--radius21');e.style.removeProperty('--alpha21');e.style.removeProperty('--color21');e.style.removeProperty('--font21')})
+}
+function draw21(g){
+ var board=$('board');
+ native21.forEach(function(k){$(k).style.display='none'});$('cam').hidden=true;
+ g.forEach(function(t,i){
+  var e=widget21(t,i);
+  if(!e){e=make21(board,'section','extra21','');e.id='extra21_'+i}
+  e.style.display='';e.hidden=false;rect21(e,t);
+  e.classList.add('style21');
+  e.style.setProperty('--radius21',t.radius+'px');e.style.setProperty('--alpha21',t.alpha/100);e.style.setProperty('--color21',t.color);e.style.setProperty('--font21',t.font+'px');
+  if(t.kind==='calendar')e.className='style21 '+(e.clientHeight<256?'compactCal ':'')+(e.clientWidth<355?'slimCal':'');
+  if(t.kind==='cards'){cols20=cfg.extras8.list?1:Math.min(current20()?current20().cols:cfg.cols,Math.max(1,Math.floor(e.clientWidth/205)));e.style.gridTemplateColumns='repeat('+cols20+',minmax(0,1fr))'}
+  if(t.kind==='note')e.textContent=t.text;
+  if(t.kind==='photo'){var pic=make21(e,'img','');pic.style.cssText='width:100%;height:100%;object-fit:contain';pic.src=t.ref;pic.alt='Ảnh cá nhân'}
+  if(t.kind==='health'||t.kind==='chart')data21(t.kind);
+  if(work21&&!preview21){
+   var mask=make21(board,'div','mask21');mask.id='mask21_'+i;rect21(mask,t);
+   make21(mask,'span','',names21[t.kind]);make21(mask,'b','','↘');
+   mask.onmousedown=mask.ontouchstart=function(ev){
+    if(pop)return;ev.preventDefault();select21(i);
+    var pt=ev.touches?ev.touches[0]:ev;
+    drag21={index:i,start:copy21(t),resize:ev.target.tagName==='B',x:pt.clientX,y:pt.clientY}
+   }
+  }
+ });
+ $('pick8').style.display=current20()?'none':'';update21();if(work21)select21(selection21)
+}
+var cache21={},next21={};
+function data21(k){
+ if(Date.now()<(next21[k]||0))return;
+ next21[k]=Date.now()+(k==='health'?30000:120000);
+ var x=new XMLHttpRequest();x.open('GET',k==='health'?'/api/health':'/api/history');x.timeout=5000;
+ x.onloadend=function(){try{cache21[k]=x.status===200?JSON.parse(x.responseText):null}catch(e){cache21[k]=null}update21()};x.send()
+}
+function analog21(e){
+ var c=e.firstChild;
+ if(!c){c=make21(e,'canvas','');c.width=c.height=320;c.style.cssText='height:100%;width:100%;object-fit:contain;margin:0';c.setAttribute('aria-label','Đồng hồ kim')}
+ var ctx=c.getContext('2d'),d=new Date(),turn=Math.PI*2;
+ ctx.clearRect(0,0,320,320);ctx.save();ctx.translate(160,160);
+ function line(a,r1,r2,w,color){ctx.save();ctx.rotate(turn*a);ctx.strokeStyle=color;ctx.lineWidth=w;ctx.lineCap='round';ctx.beginPath();ctx.moveTo(0,-r1);ctx.lineTo(0,-r2);ctx.stroke();ctx.restore()}
+ for(var n=0;n<60;n++)line(n/60,n%5?146:136,151,n%5?2:5,n%5?'#91a9bb':'#effaff');
+ line((d.getHours()+d.getMinutes()/60)/12,0,72,11,'#effaff');line(d.getMinutes()/60,0,112,7,'#77ead2');line(d.getSeconds()/60,-20,128,3,'#ffad71');ctx.restore()
+}
+function photo21(file,done){
+ if(!file||!/^image\/(png|jpeg|webp)$/i.test(file.type)||file.size>10000000)return msg('Chọn ảnh JPEG, PNG hoặc WebP dưới 10 MB.');
+ var img=new Image(),url=URL.createObjectURL(file);
+ img.onerror=function(){URL.revokeObjectURL(url);msg('Không đọc được ảnh.')};
+ img.onload=function(){
+  URL.revokeObjectURL(url);if(pop!=='library21')return;
+  try{
+   var scale=Math.min(1,800/Math.max(img.width,img.height)),c=document.createElement('canvas');
+   c.width=Math.max(1,Math.round(img.width*scale));c.height=Math.max(1,Math.round(img.height*scale));c.getContext('2d').drawImage(img,0,0,c.width,c.height);
+   var data=c.toDataURL('image/jpeg',0.76);
+   if(data.length>200000)data=c.toDataURL('image/jpeg',0.46);
+   if(data.length>200000)return msg('Ảnh quá lớn. Thử ảnh nhỏ hơn.');done(data)
+  }catch(e){msg('Không xử lý được ảnh.')}
+ };img.src=url
+}
+function update21(){
+ var g=activeGrid21();if(!g)return;
+ g.forEach(function(t,i){
+  var e=widget21(t,i),k=t.kind;if(!e)return;
+  if(k==='analog')analog21(e);
+  if(k==='clock'){var d=new Date();e.textContent=pad(d.getHours())+':'+pad(d.getMinutes())+(cfg.seconds?':'+pad(d.getSeconds()):'')}
+  if(k==='health'){var h=cache21.health;e.textContent=h?'TX3 · '+h.temp+' °C\nRAM trống '+h.ram+' MiB\nMQTT '+(h.mqtt?'đã kết nối':'mất kết nối'):'Chờ dữ liệu TX3'}
+  if(k==='chart'){
+   var rows=cache21.chart;if(e._points===rows&&rows)return;e._points=rows;
+   if(!Array.isArray(rows)||!rows.length){e.textContent='Chưa có lịch sử 24 giờ';return}
+   var peak=rows.reduce(function(m,r){return Math.max(m,r[1])},0),now=Date.now()/1000;
+   e.textContent='24 giờ · Đỉnh '+Math.round(peak)+' W';
+   var cv=make21(e,'canvas','');cv.width=900;cv.height=200;var ctx=cv.getContext('2d');ctx.fillStyle='#70ead3';
+   rows.forEach(function(r){ctx.fillRect(900-(now-r[0])/96,200,2,-Math.max(1,195*r[1]/Math.max(1,peak)))})
+  }
+ })
+}
+function singles21(list){
+ var g=activeGrid21();if(!g)return;
+ g.forEach(function(t,i){
+  if(t.kind!=='device')return;
+  var e=widget21(t,i);if(!e)return;
+  var j=list.map(key).indexOf(t.ref),src=$('cards').querySelector('article[data-i="'+j+'"]');
+  if(!src){e.textContent='Thiết bị bị ẩn hoặc chưa có dữ liệu';e._src=null;return}
+  if(e._src!==src){
+   e._src=src;e.textContent='';var clone=src.cloneNode(true);e.appendChild(clone);
+   var originals=src.querySelectorAll('button');
+   Array.prototype.forEach.call(clone.querySelectorAll('button'),function(btn,n){
+    btn.removeAttribute('data-a');btn.onclick=function(){if(!work21&&!pop&&src.parentNode===$('cards')&&list[j]&&key(list[j])===t.ref&&!originals[n].disabled)originals[n].click()}
+   })
+  }
+ })
+}
+setInterval(function(){var g=activeGrid21();if(!g||document.hidden)return;update21();g.forEach(function(t){if(t.kind==='health'||t.kind==='chart')data21(t.kind)})},1000);
+function select21(i){
+ selection21=i;
+ work21.forEach(function(t,j){var m=$('mask21_'+j);if(m)m.classList.toggle('chosen21',i===j)});
+ $('back21').disabled=!history21.length;$('again21').disabled=!redo21.length;
+ $('copy21').disabled=native21.indexOf(work21[i].kind)>=0||work21[i].kind==='device';
+ $('remove21').disabled=work21.length===1;
+ $('preview21').textContent=preview21?'Sửa tiếp':'Xem thử'
+}
+function redraw21(){layout();render();frame()}
+function change21(next,index){
+ if(!gridValid21(next)){msg('Vùng này đang có widget. Thu nhỏ hoặc di chuyển widget khác.');return false}
+ history21.push({grid:work21,index:selection21});if(history21.length>40)history21.shift();
+ redo21=[];work21=next;selection21=index;redraw21();return true
+}
+function step21(from,to){
+ if(!from.length)return;to.push({grid:work21,index:selection21});var s=from.pop();work21=s.grid;selection21=s.index;redraw21()
+}
+function move21(ev){
+ if(!drag21)return;ev.preventDefault();
+ var d=drag21,t=copy21(d.start),p=ev.touches?ev.touches[0]:ev,b=$('board');
+ var dx=Math.round((p.clientX-d.x)*24/b.clientWidth),dy=Math.round((p.clientY-d.y)*16/b.clientHeight);
+ if(d.resize){t.w=clip(t.w+dx,4,24-t.x);t.h=clip(t.h+dy,2,16-t.y)}
+ else{t.x=clip(t.x+dx,0,24-t.w);t.y=clip(t.y+dy,0,16-t.h)}
+ var next=copy21(work21);next[d.index]=t;
+ if(!d.resize&&(dx||dy)){
+  var box=b.getBoundingClientRect(),cx=(p.clientX-box.left)*24/box.width,cy=(p.clientY-box.top)*16/box.height;
+  next.some(function(q,j){
+   if(j===d.index||cx<q.x||cx>=q.x+q.w||cy<q.y||cy>=q.y+q.h)return false;
+   ['x','y','w','h'].forEach(function(k){t[k]=q[k];q[k]=d.start[k]});return true
+  })
+ }
+ var mask=$('mask21_'+d.index);if(!mask)return;
+ rect21(mask,t);d.next=gridValid21(next)?next:null;mask.classList.toggle('bad21',!d.next)
+}
+function end21(ev){
+ if(!drag21)return;var d=drag21;drag21=null;
+ if(ev.type!=='touchcancel'&&d.next&&JSON.stringify(d.next)!==JSON.stringify(work21))change21(d.next,d.index);
+ else redraw21()
+}
+document.addEventListener('mousemove',move21);document.addEventListener('touchmove',move21,{passive:false});
+['mouseup','touchend','touchcancel'].forEach(function(k){document.addEventListener(k,end21)});
+function add21(t){
+ var a=copy21(work21);if(a.length>=18)return msg('Tối đa 18 widget mỗi trang.');
+ for(var h=5;h>=2;h--)for(var w=8;w>=4;w--)for(var y=0;y<=16-h;y++)for(var x=0;x<=24-w;x++){
+  t.x=x;t.y=y;t.w=w;t.h=h;if(!a.some(function(q){return clash21(t,q)}))return change21(a.concat([t]),a.length)
+ }
+ var best=-1,area=0;a.forEach(function(q,i){if((q.w>=8||q.h>=4)&&q.w*q.h>area){area=q.w*q.h;best=i}});
+ if(best<0)return msg('Hãy thu nhỏ một widget để tạo khoảng trống.');
+ var q=a[best];t.x=q.x;t.y=q.y;t.w=q.w;t.h=q.h;
+ if(q.w>=8&&(q.h<4||q.w>q.h*1.6)){q.w=Math.ceil(q.w/2);t.x+=q.w;t.w-=q.w}
+ else{q.h=Math.ceil(q.h/2);t.y+=q.h;t.h-=q.h}
+ change21(a.concat([t]),a.length)
+}
+function library21(){
+ modal('library21','<div class=row><h2>Thêm widget</h2><button onclick="closeBox()">Đóng</button></div><p>Nếu hết chỗ, vùng lớn nhất sẽ được chia đôi. Dùng Hoàn tác để quay lại.</p><div id=lib21></div><h3>Thiết bị đang hiển thị trong nhóm</h3><div id=devices21></div>');
+ function offer(k,title,ref){
+  var b=make21($(ref?'devices21':'lib21'),'button','',title);
+  b.disabled=work21.some(function(t){return t.kind===k&&(native21.indexOf(k)>=0||ref&&t.ref===ref)});
+  b.onclick=function(){var t=item21(k,0,0,8,4);t.ref=ref||'';closeBox();add21(t)}
+ }
+ Object.keys(names21).forEach(function(k){if(k!=='device'&&k!=='photo')offer(k,names21[k])});
+ var file=make21($('lib21'),'input','');file.type='file';file.hidden=true;file.accept='image/jpeg,image/png,image/webp';file.id='pic21';
+ make21($('lib21'),'button','','Ảnh cá nhân').onclick=function(){file.click()};
+ file.onchange=function(){photo21(file.files[0],function(data){var t=item21('photo',0,0,8,4);t.ref=data;closeBox();add21(t)})};
+ devices().forEach(function(d,i){if($('cards').querySelector('article[data-i="'+i+'"]'))offer('device',cfg.names[key(d)]||d.name,key(d))})
+}
+function properties21(){
+ var t=work21[selection21];
+ modal('props21','<div class=row><h2>'+names21[t.kind]+'</h2><button id=apply21 class=good>Áp dụng</button><button onclick="closeBox()">Hủy</button></div><div id=fields21></div>');
+ var fields=t.kind==='note'?[['text','Văn bản','text']]:[];
+ fields=fields.concat([['color','Màu nền','color'],['font','Cỡ chữ cơ bản','range',12,60],['alpha','Độ rõ (%)','range',30,100],['radius','Bo góc','range',0,36],['w','Rộng (24 cột)','range',4,24-t.x],['h','Cao (16 hàng)','range',2,16-t.y]]);
+ fields.forEach(function(f){var label=make21($('fields21'),'label','',f[1]),value=make21(label,'b','', ' '+t[f[0]]),input=make21(label,'input','');input.id='prop21'+f[0];input.type=f[2];input.maxLength=180;if(f[3])input.min=f[3];if(f[3]===0)input.min=0;if(f[4])input.max=f[4];input.value=t[f[0]];input.oninput=function(){value.textContent=' '+input.value}});
+ $('apply21').onclick=function(){var a=copy21(work21);fields.forEach(function(f){var v=$('prop21'+f[0]).value;a[selection21][f[0]]=f[2]==='range'?+v:v});if(gridValid21(a)){closeBox();change21(a,selection21)}else msg('Kích thước mới chạm widget khác.')}
+}
+function start21(){
+ if(work21)return;closeBox();work21=copy21(activeGrid21()||base21());selection21=0;history21=[];redo21=[];preview21=false;
+ document.body.classList.add('edit21');$('tools21').hidden=false;redraw21();
+ msg('Kéo để di chuyển, kéo ↘ để đổi kích thước. Thả vào giữa ô khác để đổi chỗ.')
+}
+function exit21(save,reset){
+ if(save){
+  var list=copy21(pages20),home=home21,idx=active20;
+  if(idx){if(reset)delete list[idx-1].grid;else list[idx-1].grid=work21}
+  else home=reset?null:work21;
+  if(!save20(list,home))return;active20=idx
+ }
+ work21=null;drag21=null;preview21=false;$('tools21').hidden=true;document.body.classList.remove('preview21');document.body.classList.remove('edit21');$('toast').hidden=true;bar20();redraw21()
+}
+var tools21=make21(document.body,'div','','');tools21.id='tools21';tools21.hidden=true;
+function tool21(id,title,fn){var b=make21(tools21,'button','',title);b.id=id+'21';b.onclick=fn}
+tool21('save','Lưu',function(){exit21(true)});tool21('cancel','Hủy',function(){exit21(false)});
+tool21('add','＋ Widget',library21);tool21('props','Thuộc tính',properties21);
+tool21('back','Hoàn tác',function(){step21(history21,redo21)});tool21('again','Làm lại',function(){step21(redo21,history21)});
+tool21('preview','Xem thử',function(){preview21=!preview21;document.body.classList.toggle('preview21',preview21);redraw21()});
+tool21('copy','Nhân đôi',function(){add21(copy21(work21[selection21]))});
+tool21('remove','Bỏ ô',function(){if(work21.length>1){var a=copy21(work21);a.splice(selection21,1);change21(a,0)}});
+tool21('reset','Mặc định',function(){if(confirm('Khôi phục bố cục mẫu cho riêng trang này?'))exit21(true,true)});
+
 var idle20=0;
 try{idle20=Number(localStorage.getItem('nvt.return20'))||0}catch(ignore){}
 function touch20(){last20=Date.now()}
@@ -181,16 +435,16 @@ document.addEventListener('touchstart',touch20,true);
 document.addEventListener('mousedown',touch20,true);
 document.addEventListener('keydown',touch20,true);
 document.addEventListener('scroll',touch20,true);
-setInterval(function(){if(idle20&&active20&&!editing&&!pop&&!document.hidden&&Date.now()-last20>=idle20*60000)go20(0)},3000);
+setInterval(function(){if(!work21&&idle20&&active20&&!editing&&!pop&&!document.hidden&&Date.now()-last20>=idle20*60000)go20(0)},3000);
 var types20={devices:'Thiết bị',solar:'MQ Solar + thời tiết',watch:'Camera + thiết bị',energy:'MQ Solar + thiết bị',date:'Lịch + thiết bị'};
 function valid20(a){
  return Array.isArray(a)&&a.length<=12&&a.every(function(p){
-  return p&&typeof p.name==='string'&&p.name.trim()&&p.name.length<=32&&Object.prototype.hasOwnProperty.call(types20,p.type)&&typeof p.type==='string'&&typeof p.filter==='string'&&p.filter.length<=120&&[40,50,60,70].indexOf(p.size)>=0&&[1,2,3,4].indexOf(p.cols)>=0
+  return p&&gridValid21(p.grid)&&typeof p.name==='string'&&p.name.trim()&&p.name.length<=32&&Object.prototype.hasOwnProperty.call(types20,p.type)&&typeof p.type==='string'&&typeof p.filter==='string'&&p.filter.length<=120&&[40,50,60,70].indexOf(p.size)>=0&&[1,2,3,4].indexOf(p.cols)>=0
  })
 }
-try{var local20=JSON.parse(localStorage.getItem('nvt.pages20'));if(valid20(local20))pages20=local20}catch(ignore){}
+try{var local20=JSON.parse(localStorage.getItem('nvt.pages20'));if(valid20(local20))pages20=local20;else if(local20&&valid20(local20.tabs)&&gridValid21(local20.home)){pages20=local20.tabs;home21=local20.home||null}}catch(ignore){}
 function current20(){return editing?null:pages20[active20-1]}
-function live20(){var p=current20();return p&&p.type==='watch'}
+function live20(){var p=current20();var g=activeGrid21();return g?g.some(function(t){return t.kind==='cam'}):p&&p.type==='watch'}
 function bar20(){
  var nav=$('nav20');nav.textContent='';nav.hidden=!pages20.length||editing;
  $('toast').style.bottom=nav.hidden?'':'66px';
@@ -203,10 +457,11 @@ function bar20(){
  var b=nav.children[active20];if(b.offsetLeft<nav.scrollLeft||b.offsetLeft+b.offsetWidth>nav.scrollLeft+nav.clientWidth)nav.scrollLeft=b.offsetLeft-12
 }
 function go20(i){
- if(editing||pop)return;
+ if(work21||editing||pop)return;
  scroll20[active20]=$('cards').scrollTop;active20=i;last20=Date.now();bar20();layout();render();frame();$('cards').scrollTop=scroll20[i]||0
 }
 function place20(){
+ var g=activeGrid21();if(g)return draw21(g);
  var p=current20(),board=$('board'),w=board.clientWidth,h=board.clientHeight;
  var left=p&&({solar:'pv',energy:'pv',watch:'cam',date:'calendar'})[p.type],right=p&&p.type==='solar'?'weather':'cards';
  var tall=w<700||right==='weather',span=Math.floor(((tall?h:w)-10)*(p?p.size:50)/100);
@@ -223,25 +478,29 @@ function place20(){
  });
  $('pick8').style.display=p?'none':''
 }
-function save20(a){
+function bundle21(tabs,home){return home?{home:home,tabs:tabs}:tabs}
+function save20(a,home){
+ if(home===undefined)home=home21;
+ if(!gridValid21(home))return false;
  if(!valid20(a)){msg('Kiểm tra tên và bố cục tab.');return false}
- try{localStorage.setItem('nvt.pages20',JSON.stringify(a))}catch(e){msg('Không thể lưu trên trình duyệt.');return false}
- undo20=pages20;pages20=a;active20=0;scroll20=[];bar20();return true
+ try{localStorage.setItem('nvt.pages20',JSON.stringify(bundle21(a,home)))}catch(e){msg('Không thể lưu trên trình duyệt.');return false}
+ undo20={tabs:pages20,home:home21};home21=home;pages20=a;active20=0;scroll20=[];bar20();return true
 }
 function transfer20(write){
  if(write&&!state.lanControl)return msg('Chỉ thiết bị có quyền điều khiển mới được chia sẻ.');
- if(!confirm(write?'Thay bản tab chung trên TX3 bằng các tab đã lưu trên máy này?':'Thay các tab trên máy này bằng bản chung trên TX3?'))return;
+ if(!confirm(write?'Ảnh và ghi chú sẽ được chia sẻ cho các máy được cấp quyền. Thay bản tab chung trên TX3 bằng các tab đã lưu trên máy này?':'Thay các tab trên máy này bằng bản chung trên TX3?'))return;
  var x=new XMLHttpRequest();x.open(write?'POST':'GET','/lan/tabs');x.timeout=9000;x.setRequestHeader('X-MQ','1');
  x.onloadend=function(){
   if(x.status!==200)return msg(x.status===404?'Chưa có bản tab chung trên TX3.':'Không kết nối được hoặc thiếu quyền.');
   if(write)return msg('Đã lưu bản tab chung trên TX3.');
   if(pop!=='tabs20')return;
-  try{if(save20(JSON.parse(x.responseText))){closeBox();msg('Đã tải các tab từ TX3.')}}catch(e){msg('Không đọc được cấu hình.')}
- };x.send(write?JSON.stringify(pages20):null)
+  try{var b=JSON.parse(x.responseText);if(save20(Array.isArray(b)?b:b.tabs,Array.isArray(b)?null:b.home)){closeBox();msg('Đã tải các tab từ TX3.')}}catch(e){msg('Không đọc được cấu hình.')}
+ };var body=write?JSON.stringify(bundle21(pages20,home21)):null;
+ if(write&&new Blob([body]).size>1048576)return msg('Bản chia sẻ vượt 1 MiB. Hãy bớt ảnh.');x.send(body)
 }
 function editor20(a,idle){
  draft20=a||JSON.parse(JSON.stringify(pages20));
- modal('tabs20','<div class=row><h2>Tab Dashboard</h2><button id=done20 class=good>Lưu</button><button onclick="closeBox()">Hủy</button></div><p>Nhà mình luôn là trang đầu. Thêm tối đa 12 tab. Chọn nhóm theo tên phòng trong Nhóm và sắp xếp thiết bị.</p><label>Trở về Nhà mình khi không thao tác trên máy này <select id=idle20><option value=0>Không tự chuyển</option><option value=1>Sau 1 phút</option><option value=3>Sau 3 phút</option><option value=5>Sau 5 phút</option></select></label><div id=rows20></div><button id=add20>＋ Thêm tab</button> <button id=sample20>Thêm bộ gợi ý</button> <button id=reset20>Chỉ giữ Nhà mình</button> <button id=undo20>Hoàn tác lần lưu</button><h3>Bản dùng chung trên TX3</h3><p>Lưu thay đổi trước khi chia sẻ. Chỉ chuyển tên tab, bố cục và bộ lọc. Tên phòng cần giống nhau trên hai máy.</p><button id=push20>Chia sẻ bản đã lưu</button> <button id=pull20>Tải từ TX3</button>',true);
+ modal('tabs20','<div class=row><h2>Tab Dashboard</h2><button id=done20 class=good>Lưu</button><button onclick="closeBox()">Hủy</button></div><p>Nhà mình luôn là trang đầu. Thêm tối đa 12 tab. Chọn nhóm theo tên phòng trong Nhóm và sắp xếp thiết bị.</p><label>Trở về Nhà mình khi không thao tác trên máy này <select id=idle20><option value=0>Không tự chuyển</option><option value=1>Sau 1 phút</option><option value=3>Sau 3 phút</option><option value=5>Sau 5 phút</option></select></label><div id=rows20></div><button id=add20>＋ Thêm tab</button> <button id=sample20>Thêm bộ gợi ý</button> <button id=reset20>Chỉ giữ Nhà mình</button> <button id=undo20>Hoàn tác lần lưu</button><h3>Bản dùng chung trên TX3</h3><p>Lưu thay đổi trước khi chia sẻ. Chuyển bố cục, ảnh, ghi chú, tên tab, mã thiết bị và bộ lọc. Không nhập bí mật vào ô văn bản. Tên phòng cần giống nhau trên hai máy.</p><button id=push20>Chia sẻ bản đã lưu</button> <button id=pull20>Tải từ TX3</button>',true);
  $('idle20').value=String(idle==null?idle20:idle);
  var rooms=['','*','-'];devices().forEach(function(d){var r=cfg.extras8.room[key(d)];if(r&&rooms.indexOf('@'+r)<0)rooms.push('@'+r)});
  function refresh(){var y=$('box').scrollTop;editor20(draft20,$('idle20').value);$('box').scrollTop=y}
@@ -250,11 +509,11 @@ function editor20(a,idle){
   var n=document.createElement('input');n.maxLength=32;n.value=p.name;n.placeholder='Tên tab';n.setAttribute('aria-label','Tên tab '+(i+1));n.oninput=function(){p.name=n.value};row.appendChild(n);
   function select(k,keys,labels,title){
    var e=document.createElement('select');e.setAttribute('aria-label',title);e.title=title;
-   keys.forEach(function(v,j){e.add(new Option(labels[j],String(v)))});e.value=String(p[k]);e.onchange=function(){p[k]=keys[e.selectedIndex];if(k==='type')refresh()};row.appendChild(e)
+   keys.forEach(function(v,j){e.add(new Option(labels[j],String(v)))});e.value=String(p[k]);e.onchange=function(){p[k]=keys[e.selectedIndex];if(k==='type'){if(p.grid&&!confirm('Đổi mẫu sẽ bỏ bố cục tùy chỉnh của tab này khi lưu. Tiếp tục?')){p.type=oldType;refresh();return}delete p.grid;refresh()}};row.appendChild(e)
   }
-  var kinds=Object.keys(types20);select('type',kinds,kinds.map(function(k){return types20[k]}),'Bố cục');
-  if(p.type!=='devices')select('size',[40,50,60,70],['Vùng đầu 40%','Vùng đầu 50%','Vùng đầu 60%','Vùng đầu 70%'],'Tỷ lệ vùng đầu');
-  if(p.type!=='solar'){
+  var oldType=p.type,kinds=Object.keys(types20);select('type',kinds,kinds.map(function(k){return types20[k]}),'Bố cục');
+  if(!p.grid&&p.type!=='devices')select('size',[40,50,60,70],['Vùng đầu 40%','Vùng đầu 50%','Vùng đầu 60%','Vùng đầu 70%'],'Tỷ lệ vùng đầu');
+  if(p.grid||p.type!=='solar'){
    var filters=rooms.slice();if(filters.indexOf(p.filter)<0)filters.push(p.filter);
    select('filter',filters,filters.map(function(r,j){return ['Tất cả','★ Yêu thích','Chưa phân nhóm'][j]||r.slice(1)}),'Nhóm thiết bị');
    select('cols',[1,2,3,4],['1 cột','2 cột','3 cột','4 cột'],'Số cột tối đa')
@@ -262,12 +521,14 @@ function editor20(a,idle){
   function button(t,fn){var b=document.createElement('button');b.textContent=t;b.onclick=function(){fn();refresh()};row.appendChild(b)}
   if(i)button('↑',function(){draft20.splice(i-1,0,draft20.splice(i,1)[0])});
   if(i<draft20.length-1)button('↓',function(){draft20.splice(i+1,0,draft20.splice(i,1)[0])});
+  if(p.grid)button('Bỏ tùy chỉnh',function(){delete p.grid});
+  if(draft20.length<12)button('Nhân đôi',function(){var dupe=copy21(p);dupe.name=p.name.slice(0,24)+' (2)';draft20.splice(i+1,0,dupe)});
   button('Xóa',function(){draft20.splice(i,1)})
  });
  function append(name,type){draft20.push({name:name,type:type,filter:'',cols:3,size:type==='solar'?70:60})}
  $('add20').disabled=draft20.length>=12;$('add20').onclick=function(){append('Tab '+(draft20.length+1),'devices');refresh();$('rows20').lastChild.firstChild.focus()};
  $('sample20').disabled=draft20.length>9;$('sample20').onclick=function(){append('Thiết bị','devices');append('Điện mặt trời','solar');append('Camera','watch');refresh()};
- $('reset20').onclick=function(){editor20([])};$('undo20').disabled=!undo20;$('undo20').onclick=function(){editor20(JSON.parse(JSON.stringify(undo20)))};
+ $('reset20').onclick=function(){editor20([])};$('undo20').disabled=!undo20;$('undo20').onclick=function(){if(save20(undo20.tabs,undo20.home))closeBox()};
  $('done20').onclick=function(){if(save20(draft20)){idle20=Number($('idle20').value);try{localStorage.setItem('nvt.return20',String(idle20))}catch(e){closeBox();msg('Đã lưu tab nhưng chưa lưu thời gian chờ.');return}closeBox();frame();msg('Đã lưu tab trên máy này.')}};
  $('push20').disabled=!state.lanControl;$('push20').onclick=function(){transfer20(true)};$('pull20').onclick=function(){transfer20(false)}
 }
@@ -275,18 +536,51 @@ var nav20=document.createElement('div');nav20.id='nav20';nav20.setAttribute('rol
 """
 
 
+def check_grid(grid):
+    if grid is None:
+        return
+    if not isinstance(grid,list) or not 1<=len(grid)<=18:
+        raise ValueError
+    for i,t in enumerate(grid):
+        if (not isinstance(t,dict) or set(t)!=set('x y w h kind text ref color alpha font radius'.split())
+            or t['kind'] not in ('analog','photo','pv','weather','calendar','cam','cards','clock','health','chart','device','note')
+            or not isinstance(t['text'],str) or len(t['text'])>180
+            or not isinstance(t['ref'],str)
+            or (t['kind']=='photo' and (len(t['ref'])>200000 or not re.fullmatch('data:image/jpeg;base64,[A-Za-z0-9+/]+={0,2}',t['ref'])))
+            or (t['kind']!='photo' and len(t['ref'])>256)
+            or not isinstance(t['color'],str) or not re.fullmatch('#[0-9a-fA-F]{6}',t['color'])
+            or any(type(t[k]) is not int for k in ('x','y','w','h','alpha','font','radius'))
+            or not (0<=t['x']<=24-t['w'] and 0<=t['y']<=16-t['h'] and t['w']>=4 and t['h']>=2
+                    and 12<=t['font']<=60 and 30<=t['alpha']<=100 and 0<=t['radius']<=36)):
+            raise ValueError
+        for q in grid[:i]:
+            if t['kind']==q['kind'] and (t['kind'] in ('pv','weather','calendar','cam','cards') or
+                                         t['kind']=='device' and t['ref']==q['ref']):
+                raise ValueError
+            if (t['x']<q['x']+q['w'] and q['x']<t['x']+t['w'] and
+                t['y']<q['y']+q['h'] and q['y']<t['y']+t['h']):
+                raise ValueError
+
+
 def check_tabs(rows):
+    original=rows
+    if isinstance(rows,dict):
+        if set(rows)!={'tabs','home'}:
+            raise ValueError
+        check_grid(rows['home'])
+        rows=rows['tabs']
     if not isinstance(rows,list) or len(rows)>12:
         raise ValueError
     for p in rows:
-        if (not isinstance(p,dict) or set(p)!={'name','type','filter','size','cols'} or
+        if (not isinstance(p,dict) or set(p)-{'grid'}!={'name','type','filter','size','cols'} or
                 not isinstance(p['name'],str) or not p['name'].strip() or len(p['name'])>32 or
                 p['type'] not in ('devices','solar','watch','date','energy') or
                 not isinstance(p['filter'],str) or len(p['filter'])>120 or
                 type(p['size']) is not int or p['size'] not in (40,50,60,70) or
                 type(p['cols']) is not int or not 1<=p['cols']<=4):
             raise ValueError
-    return rows
+        check_grid(p.get("grid"))
+    return original
 
 
 def store_tabs(path,rows):
@@ -790,7 +1084,7 @@ function show(s){
  events.textContent=s.journal.length?'':'Chưa có sự kiện';
  s.journal.forEach(function(e){var row=document.createElement('div');row.textContent=new Date(e[0]*1000).toLocaleString()+' · '+e[1]+(e[1]==='Khởi động dịch vụ NVT'?'':e[2]?' · Đã phục hồi':' · Gián đoạn');events.appendChild(row)})
  events.scrollTop=pos;
- el('stamp').textContent='v2.0.0 · Cập nhật lúc '+new Date().toLocaleTimeString();el('err').textContent=''
+ el('stamp').textContent='v2.1.0 · Cập nhật lúc '+new Date().toLocaleTimeString();el('err').textContent=''
 }
 var busy=false;
 function read(){
@@ -875,7 +1169,7 @@ def application(nvt,ip,html):
                     if req.method!='POST' or not permission or req.headers.get('Origin')!=origin:
                         raise web.HTTPForbidden()
                     payload=await req.read()
-                    if len(payload)>16384 or session()!=cfg:
+                    if len(payload)>1048576 or session()!=cfg:
                         raise web.HTTPForbidden()
                     store_tabs(path,json.loads(payload))
                     return web.json_response(dict(saved=True),headers=common)
