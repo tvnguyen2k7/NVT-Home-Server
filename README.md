@@ -159,3 +159,7 @@ Chỉ cấp quyền trong LAN tin cậy, nên đặt DHCP cố định cho từn
 ### v1.1.3 · Mật khẩu từ 8 ký tự
 
 Cập nhật bằng SSH với `git pull --ff-only && sudo python3 admin.py install UUID` trong thư mục dự án. Giữ nguyên mật khẩu hiện có. Dùng `sudo python3 admin.py passwd admin` để đổi mật khẩu quản trị HTTPS (8–128 ký tự ASCII), hoặc `sudo python3 admin.py passwd web` để đổi mật khẩu chung của Dashboard và luồng camera NVT (8–96 chữ hoặc số ASCII). Chạy từng lệnh theo nhu cầu. Việc đổi mật khẩu khởi động lại các dịch vụ liên quan, yêu cầu đăng nhập lại. Mật khẩu sao lưu cho từng tệp dài 8–128 ký tự. Mở tệp cũ bằng mật khẩu lúc tạo. Không thay đổi SSH, token, PIN bố cục hoặc tài khoản EZVIZ.
+
+### v1.1.4 · Đổi mật khẩu trên trang Admin HTTPS
+
+Cài qua SSH như v1.1.3 để cập nhật cả dịch vụ Admin. Trên trang quản trị cổng 8445, chọn Đổi mật khẩu, chọn tài khoản, nhập lại mật khẩu Admin hiện tại rồi nhập mật khẩu mới hai lần. Admin dùng 8–128 ký tự ASCII in được. Dashboard và luồng camera NVT dùng chung 8–96 chữ cái ASCII hoặc chữ số. Chọn mật khẩu khác cả hai mật khẩu hiện tại. Sau khi đổi, đăng nhập lại. Đổi mật khẩu Dashboard sẽ khởi động lại các dịch vụ liên quan. Mật khẩu SSH và EZVIZ giữ nguyên.
