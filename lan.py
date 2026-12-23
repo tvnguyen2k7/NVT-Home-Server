@@ -58,7 +58,7 @@ function pair(){
     html=html.replace("function send(d,c,value){","function send(d,c,value){if(!state.lanControl)return msg('Điều khiển đang tắt trên HTTP');")
     html=html.replace("b.disabled=!!test||demo||!a", "b.disabled=!state.lanControl||!!test||demo||!a")
     html=html.replace("b.textContent=test||demo?", "b.textContent=!state.lanControl?'Chỉ xem':test||demo?")
-    html=html.replace('v1.0.1 · Camera','v1.1.4 · Camera')
+    html=html.replace('v1.0.1 · Camera','v2.0.0 · Camera')
     html=html.replace('</style>','''
 #cards button[data-a],#openGate{touch-action:manipulation}
 #cards button[data-a]:active,#openGate:active{transform:scale(.94);filter:brightness(1.45)}
@@ -146,7 +146,159 @@ window.addEventListener('focus',externalState6);
     html=html.replace("Cấu hình trên TX3 bằng SSH · sudo python3 lan.py mq","Mở Admin → Gateway và MQ Solar")
     if "denied.error==='ip'" not in html or "api('logout'" in html:
         raise ValueError('Dashboard không tương thích với phân quyền')
+    return tab_page(html)
+
+
+def tab_page(html):
+    html=html.replace('</style>',"""#nav20{position:absolute;bottom:4px;left:10px;right:10px;overflow-x:auto;white-space:nowrap;-webkit-overflow-scrolling:touch;padding:2px 0}
+#nav20 button{min-height:44px;min-width:108px;margin:0 6px 0 0;padding:8px 18px}
+#nav20 button[aria-pressed=true]{background:#74ead5;color:#092831;font-weight:700}
+.row20{padding:12px 0;border-bottom:1px solid #83b7c044;display:flex;flex-wrap:wrap;align-items:center}
+.row20 input,.row20 select,.row20 button{margin:3px;min-height:44px;width:auto;max-width:98%}
+.row20 select{font:inherit;background:#163448;color:white;padding:7px;border:1px solid #436372;border-radius:9px}
+.row20 input{max-width:175px}
+</style>""",1)
+    for old,new in [
+        ('<button id=smart8>', '<button id=edit20>Tab Dashboard</button><button id=smart8>'),
+        ("$('smart8').onclick=", "$('edit20').onclick=function(){editor20()};$('smart8').onclick="),
+        ("function begin(){","function begin(){go20(0);"),
+        ("split5(cfg.face);","place20();split5(cfg.face);"),
+        ("!match8(k,ex8.filter)","!match8(k,current20()?current20().filter:ex8.filter)"),
+        ("Math.min(cfg.cols,cfg.widths[k]||1)","Math.min(current20()?cols20:cfg.cols,cfg.widths[k]||1)"),
+        ("$('cam').hidden||cfg.standbyOnly||cfg.mode==='calendar'", "$('cam').hidden||(!live20()&&(cfg.standbyOnly||cfg.mode==='calendar'))"),
+        ('layout();render();weather();forecast();if(demo)', TABS_JS+'\nlayout();render();weather();forecast();if(demo)')]:
+        if old not in html:
+            raise ValueError('Dashboard thiếu thành phần tab '+old)
+        html=html.replace(old,new,1)
     return html
+
+
+TABS_JS=r"""var pages20=[],active20=0,scroll20=[],draft20,undo20=null,last20=Date.now(),cols20=1;
+var idle20=0;
+try{idle20=Number(localStorage.getItem('nvt.return20'))||0}catch(ignore){}
+function touch20(){last20=Date.now()}
+document.addEventListener('touchstart',touch20,true);
+document.addEventListener('mousedown',touch20,true);
+document.addEventListener('keydown',touch20,true);
+document.addEventListener('scroll',touch20,true);
+setInterval(function(){if(idle20&&active20&&!editing&&!pop&&!document.hidden&&Date.now()-last20>=idle20*60000)go20(0)},3000);
+var types20={devices:'Thiết bị',solar:'MQ Solar + thời tiết',watch:'Camera + thiết bị',energy:'MQ Solar + thiết bị',date:'Lịch + thiết bị'};
+function valid20(a){
+ return Array.isArray(a)&&a.length<=12&&a.every(function(p){
+  return p&&typeof p.name==='string'&&p.name.trim()&&p.name.length<=32&&Object.prototype.hasOwnProperty.call(types20,p.type)&&typeof p.type==='string'&&typeof p.filter==='string'&&p.filter.length<=120&&[40,50,60,70].indexOf(p.size)>=0&&[1,2,3,4].indexOf(p.cols)>=0
+ })
+}
+try{var local20=JSON.parse(localStorage.getItem('nvt.pages20'));if(valid20(local20))pages20=local20}catch(ignore){}
+function current20(){return editing?null:pages20[active20-1]}
+function live20(){var p=current20();return p&&p.type==='watch'}
+function bar20(){
+ var nav=$('nav20');nav.textContent='';nav.hidden=!pages20.length||editing;
+ $('toast').style.bottom=nav.hidden?'':'66px';
+ $('board').style.bottom=nav.hidden?'':'58px';
+ if(nav.hidden)return;
+ [{name:'Nhà mình'}].concat(pages20).forEach(function(p,i){
+  var button=document.createElement('button');button.textContent=p.name;button.setAttribute('aria-pressed',i===active20?'true':'false');
+  button.onclick=function(){go20(i)};nav.appendChild(button)
+ });
+ var b=nav.children[active20];if(b.offsetLeft<nav.scrollLeft||b.offsetLeft+b.offsetWidth>nav.scrollLeft+nav.clientWidth)nav.scrollLeft=b.offsetLeft-12
+}
+function go20(i){
+ if(editing||pop)return;
+ scroll20[active20]=$('cards').scrollTop;active20=i;last20=Date.now();bar20();layout();render();frame();$('cards').scrollTop=scroll20[i]||0
+}
+function place20(){
+ var p=current20(),board=$('board'),w=board.clientWidth,h=board.clientHeight;
+ var left=p&&({solar:'pv',energy:'pv',watch:'cam',date:'calendar'})[p.type],right=p&&p.type==='solar'?'weather':'cards';
+ var tall=w<700||right==='weather',span=Math.floor(((tall?h:w)-10)*(p?p.size:50)/100);
+ ['pv','weather','calendar','cam','cards'].forEach(function(id){
+  var e=$(id);e.style.display='';
+  if(!p)return;
+  if(id!==left&&id!==right){e.style.display='none';if(id==='cam')e.hidden=true;return}
+  e.hidden=false;
+  var second=!!left&&id===right,x=second&&!tall?span+10:0,y=second&&tall?span+10:0;
+  var width=id===left&&!tall?span:w-x,height=id===left&&tall?span:h-y;
+  e.style.left=x+'px';e.style.top=y+'px';e.style.width=width+'px';e.style.height=height+'px';
+  if(id==='calendar')e.className=(height<256?'compactCal ':'')+(width<355?'slimCal':'');
+  if(id==='cards'){cols20=cfg.extras8.list?1:Math.min(p.cols,Math.max(1,Math.floor(width/205)));e.style.gridTemplateColumns='repeat('+cols20+',minmax(0,1fr))'}
+ });
+ $('pick8').style.display=p?'none':''
+}
+function save20(a){
+ if(!valid20(a)){msg('Kiểm tra tên và bố cục tab.');return false}
+ try{localStorage.setItem('nvt.pages20',JSON.stringify(a))}catch(e){msg('Không thể lưu trên trình duyệt.');return false}
+ undo20=pages20;pages20=a;active20=0;scroll20=[];bar20();return true
+}
+function transfer20(write){
+ if(write&&!state.lanControl)return msg('Chỉ thiết bị có quyền điều khiển mới được chia sẻ.');
+ if(!confirm(write?'Thay bản tab chung trên TX3 bằng các tab đã lưu trên máy này?':'Thay các tab trên máy này bằng bản chung trên TX3?'))return;
+ var x=new XMLHttpRequest();x.open(write?'POST':'GET','/lan/tabs');x.timeout=9000;x.setRequestHeader('X-MQ','1');
+ x.onloadend=function(){
+  if(x.status!==200)return msg(x.status===404?'Chưa có bản tab chung trên TX3.':'Không kết nối được hoặc thiếu quyền.');
+  if(write)return msg('Đã lưu bản tab chung trên TX3.');
+  if(pop!=='tabs20')return;
+  try{if(save20(JSON.parse(x.responseText))){closeBox();msg('Đã tải các tab từ TX3.')}}catch(e){msg('Không đọc được cấu hình.')}
+ };x.send(write?JSON.stringify(pages20):null)
+}
+function editor20(a,idle){
+ draft20=a||JSON.parse(JSON.stringify(pages20));
+ modal('tabs20','<div class=row><h2>Tab Dashboard</h2><button id=done20 class=good>Lưu</button><button onclick="closeBox()">Hủy</button></div><p>Nhà mình luôn là trang đầu. Thêm tối đa 12 tab. Chọn nhóm theo tên phòng trong Nhóm và sắp xếp thiết bị.</p><label>Trở về Nhà mình khi không thao tác trên máy này <select id=idle20><option value=0>Không tự chuyển</option><option value=1>Sau 1 phút</option><option value=3>Sau 3 phút</option><option value=5>Sau 5 phút</option></select></label><div id=rows20></div><button id=add20>＋ Thêm tab</button> <button id=sample20>Thêm bộ gợi ý</button> <button id=reset20>Chỉ giữ Nhà mình</button> <button id=undo20>Hoàn tác lần lưu</button><h3>Bản dùng chung trên TX3</h3><p>Lưu thay đổi trước khi chia sẻ. Chỉ chuyển tên tab, bố cục và bộ lọc. Tên phòng cần giống nhau trên hai máy.</p><button id=push20>Chia sẻ bản đã lưu</button> <button id=pull20>Tải từ TX3</button>',true);
+ $('idle20').value=String(idle==null?idle20:idle);
+ var rooms=['','*','-'];devices().forEach(function(d){var r=cfg.extras8.room[key(d)];if(r&&rooms.indexOf('@'+r)<0)rooms.push('@'+r)});
+ function refresh(){var y=$('box').scrollTop;editor20(draft20,$('idle20').value);$('box').scrollTop=y}
+ draft20.forEach(function(p,i){
+  var row=document.createElement('div');row.className='row20';$('rows20').appendChild(row);
+  var n=document.createElement('input');n.maxLength=32;n.value=p.name;n.placeholder='Tên tab';n.setAttribute('aria-label','Tên tab '+(i+1));n.oninput=function(){p.name=n.value};row.appendChild(n);
+  function select(k,keys,labels,title){
+   var e=document.createElement('select');e.setAttribute('aria-label',title);e.title=title;
+   keys.forEach(function(v,j){e.add(new Option(labels[j],String(v)))});e.value=String(p[k]);e.onchange=function(){p[k]=keys[e.selectedIndex];if(k==='type')refresh()};row.appendChild(e)
+  }
+  var kinds=Object.keys(types20);select('type',kinds,kinds.map(function(k){return types20[k]}),'Bố cục');
+  if(p.type!=='devices')select('size',[40,50,60,70],['Vùng đầu 40%','Vùng đầu 50%','Vùng đầu 60%','Vùng đầu 70%'],'Tỷ lệ vùng đầu');
+  if(p.type!=='solar'){
+   var filters=rooms.slice();if(filters.indexOf(p.filter)<0)filters.push(p.filter);
+   select('filter',filters,filters.map(function(r,j){return ['Tất cả','★ Yêu thích','Chưa phân nhóm'][j]||r.slice(1)}),'Nhóm thiết bị');
+   select('cols',[1,2,3,4],['1 cột','2 cột','3 cột','4 cột'],'Số cột tối đa')
+  }
+  function button(t,fn){var b=document.createElement('button');b.textContent=t;b.onclick=function(){fn();refresh()};row.appendChild(b)}
+  if(i)button('↑',function(){draft20.splice(i-1,0,draft20.splice(i,1)[0])});
+  if(i<draft20.length-1)button('↓',function(){draft20.splice(i+1,0,draft20.splice(i,1)[0])});
+  button('Xóa',function(){draft20.splice(i,1)})
+ });
+ function append(name,type){draft20.push({name:name,type:type,filter:'',cols:3,size:type==='solar'?70:60})}
+ $('add20').disabled=draft20.length>=12;$('add20').onclick=function(){append('Tab '+(draft20.length+1),'devices');refresh();$('rows20').lastChild.firstChild.focus()};
+ $('sample20').disabled=draft20.length>9;$('sample20').onclick=function(){append('Thiết bị','devices');append('Điện mặt trời','solar');append('Camera','watch');refresh()};
+ $('reset20').onclick=function(){editor20([])};$('undo20').disabled=!undo20;$('undo20').onclick=function(){editor20(JSON.parse(JSON.stringify(undo20)))};
+ $('done20').onclick=function(){if(save20(draft20)){idle20=Number($('idle20').value);try{localStorage.setItem('nvt.return20',String(idle20))}catch(e){closeBox();msg('Đã lưu tab nhưng chưa lưu thời gian chờ.');return}closeBox();frame();msg('Đã lưu tab trên máy này.')}};
+ $('push20').disabled=!state.lanControl;$('push20').onclick=function(){transfer20(true)};$('pull20').onclick=function(){transfer20(false)}
+}
+var nav20=document.createElement('div');nav20.id='nav20';nav20.setAttribute('role','navigation');nav20.setAttribute('aria-label','Tab Dashboard');document.body.appendChild(nav20);bar20();
+"""
+
+
+def check_tabs(rows):
+    if not isinstance(rows,list) or len(rows)>12:
+        raise ValueError
+    for p in rows:
+        if (not isinstance(p,dict) or set(p)!={'name','type','filter','size','cols'} or
+                not isinstance(p['name'],str) or not p['name'].strip() or len(p['name'])>32 or
+                p['type'] not in ('devices','solar','watch','date','energy') or
+                not isinstance(p['filter'],str) or len(p['filter'])>120 or
+                type(p['size']) is not int or p['size'] not in (40,50,60,70) or
+                type(p['cols']) is not int or not 1<=p['cols']<=4):
+            raise ValueError
+    return rows
+
+
+def store_tabs(path,rows):
+    import tempfile
+    with tempfile.NamedTemporaryFile(dir=path.parent,delete=False) as f:
+        try:
+            f.write(json.dumps(check_tabs(rows)).encode())
+            f.flush()
+            os.fsync(f.fileno())
+            os.replace(f.name,path)
+        finally:
+            Path(f.name).unlink(missing_ok=True)
 
 
 def session():
@@ -638,7 +790,7 @@ function show(s){
  events.textContent=s.journal.length?'':'Chưa có sự kiện';
  s.journal.forEach(function(e){var row=document.createElement('div');row.textContent=new Date(e[0]*1000).toLocaleString()+' · '+e[1]+(e[1]==='Khởi động dịch vụ NVT'?'':e[2]?' · Đã phục hồi':' · Gián đoạn');events.appendChild(row)})
  events.scrollTop=pos;
- el('stamp').textContent='v1.1.4 · Cập nhật lúc '+new Date().toLocaleTimeString();el('err').textContent=''
+ el('stamp').textContent='v2.0.0 · Cập nhật lúc '+new Date().toLocaleTimeString();el('err').textContent=''
 }
 var busy=false;
 function read(){
@@ -715,6 +867,22 @@ def application(nvt,ip,html):
             h=headers(cfg['cookie'])
             if req.headers.get('X-MQ')!='1':
                 raise web.HTTPForbidden()
+            if route=='/tabs':
+                path=SESSION.parent/'dashboard-tabs.json'
+                try:
+                    if req.method=='GET':
+                        return web.json_response(check_tabs(json.loads(path.read_text())),headers=common)
+                    if req.method!='POST' or not permission or req.headers.get('Origin')!=origin:
+                        raise web.HTTPForbidden()
+                    payload=await req.read()
+                    if len(payload)>16384 or session()!=cfg:
+                        raise web.HTTPForbidden()
+                    store_tabs(path,json.loads(payload))
+                    return web.json_response(dict(saved=True),headers=common)
+                except FileNotFoundError:
+                    raise web.HTTPNotFound()
+                except (ValueError,RecursionError):
+                    raise web.HTTPBadRequest()
             if req.method=='GET' and route=='/solar':
                 if solar_cfg(cfg)!=solar.cfg:
                     return web.json_response(dict(rows=[],note='Đang đổi phiên MQ'),headers=common)
