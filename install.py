@@ -32,6 +32,7 @@ def check(usb_uuid=None):
     if output('dpkg', '--print-architecture') != 'arm64' or not Path('/run/systemd/system').exists():
         sys.exit('Cần Debian/Ubuntu arm64 + systemd')
     root_disk = None
+    internal = False
     for path in ('/', '/boot', '/var', '/opt', '/etc', '/usr', '/tmp', '/home', '/root'):
         if not Path(path).exists():
             continue
@@ -42,7 +43,21 @@ def check(usb_uuid=None):
         disk = output('lsblk', '-ndo', 'PKNAME', src)
         if path == '/':
             root_disk = disk
-            if usb_uuid:
+            if usb_uuid and src == '/dev/mmcblk1p2':
+                marker = Path('/etc/nvt-tx3-emmc.json')
+                if (disk != 'mmcblk1' or not marker.is_file() or marker.is_symlink()
+                        or marker.stat().st_uid != 0 or marker.stat().st_mode & 0o022
+                        or Path('/sys/block/mmcblk1/device/type').read_text().strip() != 'MMC'
+                        or Path('/sys/block/mmcblk1/device/name').read_text().strip() != 'RS016G'
+                        or b'oranth,tx3-mini' not in Path('/proc/device-tree/compatible').read_bytes()
+                        or not (HOME/'admin.auth').is_file()
+                        or output('findmnt','-no','SOURCE','-M','/boot') != '/dev/mmcblk1p1'
+                        or output('lsblk','-ndo','UUID',src) != usb_uuid
+                        or json.loads(marker.read_text()) != dict(root=usb_uuid,
+                            boot=output('findmnt','-no','UUID','-M','/boot'))):
+                    sys.exit('Không xác minh được bản NVT trên eMMC')
+                internal = True
+            elif usb_uuid:
                 if not (re.fullmatch('sd[a-z]+', disk)
                         and src == '/dev/' + disk + '2'
                         and output('lsblk', '-ndo', 'TRAN', '/dev/' + disk) == 'usb'
@@ -50,6 +65,10 @@ def check(usb_uuid=None):
                     sys.exit('Không xác minh được root USB và UUID')
         if not disk or disk != root_disk:
             sys.exit('Khác ổ khởi động tại ' + path)
+        if internal:
+            if src != ('/dev/mmcblk1p1' if path == '/boot' else '/dev/mmcblk1p2'):
+                sys.exit('Sai phân vùng eMMC tại ' + path)
+            continue
         if usb_uuid:
             if src not in ('/dev/' + disk + '2', '/dev/' + disk + '1'):
                 sys.exit('Phân vùng USB không hợp lệ')
@@ -58,7 +77,7 @@ def check(usb_uuid=None):
             sys.exit('Không xác minh được microSD tại ' + path)
     if shutil.disk_usage('/').free < 1024**3:
         sys.exit('Cần trống ít nhất 1 GiB')
-    print('Đã xác minh các đường dẫn cài đặt trên ổ khởi động ngoài hoặc tmpfs')
+    print('Đã xác minh các đường dẫn cài đặt trên ổ khởi động hoặc tmpfs')
 
 
 def download():
