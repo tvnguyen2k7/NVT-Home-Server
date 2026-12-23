@@ -58,7 +58,7 @@ function pair(){
     html=html.replace("function send(d,c,value){","function send(d,c,value){if(!state.lanControl)return msg('Điều khiển đang tắt trên HTTP');")
     html=html.replace("b.disabled=!!test||demo||!a", "b.disabled=!state.lanControl||!!test||demo||!a")
     html=html.replace("b.textContent=test||demo?", "b.textContent=!state.lanControl?'Chỉ xem':test||demo?")
-    html=html.replace('v1.0.1 · Camera','v2.1.0 · Camera')
+    html=html.replace('v1.0.1 · Camera','v2.2.0 · Camera')
     html=html.replace('</style>','''
 #cards button[data-a],#openGate{touch-action:manipulation}
 #cards button[data-a]:active,#openGate:active{transform:scale(.94);filter:brightness(1.45)}
@@ -810,6 +810,8 @@ Wants=nvt-wifi.service
 [Service]
 ExecStart=
 ExecStart=/usr/bin/python3 /opt/nvt/lan.py serve
+LoadCredential=webcert:/opt/nvt/dashboard.crt
+LoadCredential=webkey:/opt/nvt/dashboard.key
 NotifyAccess=main
 WatchdogSec=60s
 WatchdogSignal=SIGKILL
@@ -1084,7 +1086,7 @@ function show(s){
  events.textContent=s.journal.length?'':'Chưa có sự kiện';
  s.journal.forEach(function(e){var row=document.createElement('div');row.textContent=new Date(e[0]*1000).toLocaleString()+' · '+e[1]+(e[1]==='Khởi động dịch vụ NVT'?'':e[2]?' · Đã phục hồi':' · Gián đoạn');events.appendChild(row)})
  events.scrollTop=pos;
- el('stamp').textContent='v2.1.0 · Cập nhật lúc '+new Date().toLocaleTimeString();el('err').textContent=''
+ el('stamp').textContent='v2.2.0 · Cập nhật lúc '+new Date().toLocaleTimeString();el('err').textContent=''
 }
 var busy=false;
 function read(){
@@ -1096,6 +1098,346 @@ function read(){
 read();setInterval(read,5000);document.addEventListener('visibilitychange',read)
 </script></html>"""
 
+
+# Account-only HTTPS surface. The LAN and admin handlers remain separate.
+import secrets, hashlib, ssl
+COOKIE22='__Host-nvt22'
+HEAD22={'Cache-Control':'private, no-store','X-Frame-Options':'SAMEORIGIN','Referrer-Policy':'no-referrer',
+        'X-Content-Type-Options':'nosniff','Content-Security-Policy':"frame-ancestors 'self'; base-uri 'none'; form-action 'self'; object-src 'none'"}
+VIEWS22=('phone','tablet','desktop','wall')
+def database22():
+    path=SESSION.parent/'members.json'
+    return json.loads(path.read_text()) if path.exists() else {'users':{},'host':''}
+
+def session_path22(token):
+    return SESSION.parent/('login-'+hashlib.sha256(token.encode()).hexdigest()+'.json')
+
+def member22(token,db,host):
+    if not token:
+        return None
+    try:
+        record=json.loads(session_path22(token).read_text())
+        u=db['users'][record['name']]
+        if record['expires']>time.time() and record['epoch']==u['epoch'] and record['host']==host:
+            return dict(u,name=record['name'])
+    except (KeyError,OSError,ValueError,TypeError):
+        pass
+
+def remember22(user,host,label,ttl):
+    now=int(time.time())
+    live=[]
+    for path in SESSION.parent.glob('login-*.json'):
+        try:
+            row=json.loads(path.read_text())
+            if row['expires']<=now or (row['name']==user['name'] and user['epoch']!=row['epoch']):
+                path.unlink(missing_ok=True)
+            elif row['name']==user['name']:
+                live.append((row['expires'],path))
+        except (ValueError,OSError,KeyError):
+            continue
+    for _,path in sorted(live)[:-9]:
+        path.unlink(missing_ok=True)
+    token=secrets.token_urlsafe(32)
+    record=dict(epoch=user['epoch'],name=user['name'],host=host,label=label,id=secrets.token_hex(16),expires=now+ttl)
+    with session_path22(token).open('x') as f:
+        os.fchmod(f.fileno(),0o600)
+        json.dump(record,f)
+    return token
+
+def can22(u,platform,device,cap):
+    if u['scope']=='all':
+        return True
+    code=hashlib.sha256(json.dumps([platform,device,cap]).encode()).hexdigest()
+    return u['scope']=='select' and code in u['allowed']
+
+def command22(u,raw):
+    d=json.loads(raw)
+    if (not isinstance(d,dict) or not set(d)<=set(('platform','deviceId','capability','value','gate')) or
+        not all(isinstance(d.get(k),str) and d[k] for k in ('platform','deviceId','capability')) or
+        type(d.get('gate',False)) is not bool or
+        not (type(d.get('value')) is bool or d.get('value') in ('open','close','stop')) or
+        not can22(u,d['platform'],d['deviceId'],d['capability'])):
+        raise web.HTTPForbidden()
+    return json.dumps(d).encode()
+
+def profile22(u,view):
+    if view not in VIEWS22 or not re.fullmatch('[0-9a-f]{32}',u['uid']):
+        raise web.HTTPBadRequest()
+    return SESSION.parent/('profile-'+u['uid']+'-'+view+'.json')
+
+def write_profile22(path,record):
+    import tempfile
+    with tempfile.NamedTemporaryFile(dir=path.parent,delete=False) as f:
+        try:
+            f.write(json.dumps(record,ensure_ascii=False).encode())
+            f.flush()
+            os.fsync(f.fileno())
+            os.replace(f.name,path)
+        finally:
+            Path(f.name).unlink(missing_ok=True)
+
+def account_app22(ip,html,handler):
+    app=web.Application(client_max_size=1100000)
+    failures=[]
+    login_lock=asyncio.Lock()
+    dummy=secrets.token_bytes(48)
+    local=ip+':8446'
+    async def dispatch(req):
+        db=database22()
+        host=req.host.lower()
+        if host!=local and (not db['host'] or host!=db['host']):
+            raise web.HTTPForbidden()
+        if req.headers.get('Origin','https://'+host)!='https://'+host:
+            raise web.HTTPForbidden()
+        path=req.path
+        post=req.method=='POST'
+        if req.method not in ('GET','POST') or (post and req.headers.get('Origin')!='https://'+host):
+            raise web.HTTPForbidden()
+        token=req.cookies.get(COOKIE22,'')
+        u=member22(token,db,host)
+        def page22(content):
+            return web.Response(text=content,content_type='text/html',headers=HEAD22)
+        def result(**data):
+            return web.json_response(data,headers=HEAD22)
+        if path=='/login' and post:
+            if req.content_type!='application/json' or (req.content_length or 0)>2048:
+                raise web.HTTPBadRequest()
+            now=time.monotonic()
+            failures[:]=[t for t in failures if now-t<60]
+            if login_lock.locked() or len(failures)>=10:
+                raise web.HTTPTooManyRequests()
+            async with login_lock:
+                try:
+                    raw=await req.read()
+                    if len(raw)>2048:raise web.HTTPBadRequest()
+                    d=json.loads(raw)
+                    name=d['name'].strip().lower()
+                    password=d['password']
+                    if not isinstance(password,str) or not 8<=len(password)<=128:
+                        raise ValueError
+                except (TypeError,KeyError,ValueError,AttributeError):
+                    raise web.HTTPBadRequest()
+                info=db['users'].get(name)
+                auth=bytes.fromhex(info['auth']) if info else dummy
+                digest=await asyncio.to_thread(hashlib.pbkdf2_hmac,'sha256',password.encode(),auth[:16],600000,32)
+                if not hmac.compare_digest(digest,auth[16:]) or not info or database22()['users'].get(name)!=info:
+                    failures.append(now)
+                    raise web.HTTPUnauthorized()
+                persist=d.get('remember') is True
+                ttl=30*86400 if persist else 8*3600
+                label=next((v for v in ('iPad','iPhone','Android','Windows','Macintosh','Linux') if v in req.headers.get('User-Agent','')),'Web')
+                fresh=remember22(dict(info,name=name),host,label,ttl)
+                if u:
+                    session_path22(token).unlink(missing_ok=True)
+                response=result(ok=True)
+                response.set_cookie(COOKIE22,fresh,secure=True,httponly=True,samesite='Strict',path='/',max_age=ttl if persist else None)
+                return response
+        if path=='/logout' and post:
+            if u:
+                session_path22(token).unlink(missing_ok=True)
+            response=result(ok=True)
+            response.set_cookie(COOKIE22,'',max_age=0,path='/',secure=True,httponly=True,samesite='Strict')
+            return response
+        if not u:
+            if path=='/' and not post:
+                return page22(LOGIN22)
+            raise web.HTTPUnauthorized()
+        if req.headers.get('X-Account',u['uid'])!=u['uid']:
+            raise web.HTTPUnauthorized()
+        if path=='/me' and not post:
+            return result(uid=u['uid'])
+        if path=='/' and not post:
+            view=req.query.get('view','')
+            if not view:
+                return page22(REDIRECT22)
+            record=profile22(u,view)
+            data=json.loads(record.read_text()) if record.exists() else {}
+            return page22(personal22(html,u,view,data))
+        if path=='/profile' and post:
+            if req.headers.get('X-Account')!=u['uid'] or not u['edit'] or req.content_type!='application/json':
+                raise web.HTTPForbidden()
+            record=profile22(u,req.query.get('view'))
+            try:
+                data=await req.json()
+                if not isinstance(data,dict) or set(data)!={'rev','layout','settings','idle'}:
+                    raise ValueError
+                check_tabs(data['layout'])
+                prefs=data['settings']
+                if (not isinstance(prefs,dict) or set(prefs)-set('androidLayout title city lat lon x y z c cal face cols height zoom timeout dim mode theme seconds tone6 showDate names hidden widths order extras8 mq gate roller'.split())
+                    or not isinstance(prefs.get('title'),str) or not isinstance(prefs.get('names'),dict)
+                    or not isinstance(prefs.get('order'),list) or data['idle'] not in (0,1,3,5)):
+                    raise ValueError
+            except (ValueError,TypeError,RecursionError):
+                raise web.HTTPBadRequest()
+            if not member22(token,database22(),host):
+                raise web.HTTPUnauthorized()
+            previous=json.loads(record.read_text()) if record.exists() else {}
+            if previous.get('rev',0)!=data['rev']:
+                raise web.HTTPConflict()
+            data['rev']=secrets.token_hex(12)
+            write_profile22(record,data)
+            return result(rev=data['rev'])
+        if path=='/profile' and not post:
+            record=profile22(u,req.query.get('view'))
+            return result(rev=json.loads(record.read_text())['rev'] if record.exists() else 0)
+        if post:
+            if req.headers.get('X-Account')!=u['uid'] or path!='/lan/command' or len(await req.read())>4096:
+                raise web.HTTPForbidden()
+        elif path not in mq_house.IMAGES and path not in ('/lan/state','/lan/solar','/api/history','/api/health','/api/status','/camera.jpg'):
+            raise web.HTTPForbidden()
+        if path in ('/camera.jpg','/api/status') and not u['camera']:
+            raise web.HTTPForbidden()
+        req['member22']=u
+        response=await handler(req)
+        if path=='/api/health':
+            health=json.loads(response.body)
+            return result(**{k:health.get(k) for k in ('temp','ram','mqtt')})
+        if not member22(token,database22(),host):
+            raise web.HTTPUnauthorized()
+        return response
+    app.router.add_route('*','/{tail:.*}',dispatch)
+    return app
+
+LOGIN22="""<!doctype html><html lang="vi"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Đăng nhập · NVT Home</title><style>
+*{box-sizing:border-box}body{background:radial-gradient(ellipse at top left,#165168,#081523 75%);margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;font:16px -apple-system,Segoe UI,sans-serif;color:#ebf5ff}
+form{width:92%;max-width:410px;border-radius:24px;padding:30px;background:#112b3ee6;border:1px solid #ffffff26;box-shadow:0 25px 70px #0004}
+h1{font-size:26px;margin:14px 0 25px}small{color:#78ead2;letter-spacing:3px}input,button{font:inherit}input:not([type=checkbox]),button{display:block;padding:14px;margin:8px 0 19px;width:100%;border-radius:12px;border:1px solid #36546c;background:#091c2b;color:white}button{background:#7aebd4;color:#082436;font-weight:bold;margin:24px 0 0;cursor:pointer}#err{color:#ffc594}label{color:#c7dae6}
+</style><form id="login" method="post" action="/login"><small>NVT HOME · TX3</small><h1>Đăng nhập Dashboard</h1>
+<label>Tài khoản<input required autocomplete="username" name="user" autocapitalize="none" maxlength="32"></label>
+<label>Mật khẩu<input type="password" required autocomplete="current-password" name="pass" maxlength="128"></label>
+<label><input type="checkbox" name="keep"> Ghi nhớ 30 ngày trên máy riêng</label>
+<button>Đăng nhập</button><p id="err" role="alert"></p></form><script>
+document.getElementById('login').onsubmit=function(e){
+ e.preventDefault();var f=this,b=f.querySelector('button'),err=document.getElementById('err');b.disabled=true;err.textContent='Đang đăng nhập…';
+ fetch('/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name:f.user.value,password:f.pass.value,remember:f.keep.checked})}).then(function(r){
+ if(r.ok){location.replace('/');return}err.textContent=r.status===429?'Thử lại sau 60 giây.':'Kiểm tra tài khoản và mật khẩu.';b.disabled=false;f.pass.value=''
+ }).catch(function(){err.textContent='Mất kết nối TX3.';b.disabled=false})
+};</script></html>"""
+REDIRECT22="""<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><body style="background:#091727"><script>
+var view=localStorage.getItem('view22');if(['phone','tablet','desktop','wall'].indexOf(view)<0)view=Math.min(innerWidth,innerHeight)<600?'phone':innerWidth<1200||navigator.maxTouchPoints>1?'tablet':'desktop';
+location.replace('/?view='+view)
+</script>"""
+
+STYLE22="""
+#brief22{position:absolute;top:0;left:0;right:0;height:76px;padding:12px 0;border-radius:16px;background:linear-gradient(110deg,#165064,#16324b);display:flex;align-items:center}
+#brief22 span{flex:1;text-align:center;color:#c6d9e8;font-size:12px}
+#brief22 b{display:block;margin-top:5px;color:#87eed4;font-size:17px}
+#brief22[hidden]{display:none}
+#member22{font-weight:700;min-width:42px;padding:9px;white-space:nowrap}
+#preview22{position:fixed;top:0;left:0;right:0;bottom:0;background:#05131ff5;z-index:14;text-align:center;overflow:auto}
+#preview22 iframe{display:block;margin:8px auto;border:1px solid #7899a6;border-radius:12px}
+#menu22 button{margin:4px;min-height:44px}
+#menu22 select{font:inherit;padding:12px;border-radius:10px;background:#193a53;color:white}
+#push20,#pull20,#cloud7,#logout,#sync,#learn,#setupMQ,#pin{display:none!important}
+body.noEdit22 #gear,body.noCam22 #build11,body.noCam22 #camera5,body.noCam22 #cam{display:none!important}
+@media(max-width:820px){
+header #title,header #date,header #build11{display:none!important}
+header #clock{font-size:19px}header button{min-width:40px;font-size:13px;padding:8px!important}
+header{display:flex!important;align-items:center;justify-content:space-between;overflow:auto}
+#gear,#pick8,#member22{white-space:nowrap}#badge{max-width:90px;overflow:hidden;font-size:11px}
+#nav20 button{min-width:76px;font-size:14px;padding:8px 12px}
+#board #cards{grid-template-columns:minmax(0,1fr)!important}#cards article{grid-column:1!important}
+#modal .box:not(.cameraBox){width:96vw;max-height:94vh;overflow:auto;padding:13px}
+#modal input,#modal select{max-width:100%;font-size:16px}
+#tools21{overflow-x:auto}#board .mask21 span{font-size:11px}
+}
+"""
+SCRIPT22=r"""
+var person22=DATA22,rev22=person22.saved.rev||0,cache22={},dirty22=false,saving22=false,conflict22=false,saveTimer22,ready22=false;
+var store22={getItem:function(k){return cache22[k]||null},setItem:function(k,v){cache22[k]=v;if(ready22&&['mq49','nvt.pages20','nvt.return20'].indexOf(k)>=0)changed22()},removeItem:function(k){delete cache22[k]}};
+if(person22.saved.settings)cache22.mq49=JSON.stringify(person22.saved.settings);
+if(person22.saved.layout)cache22['nvt.pages20']=JSON.stringify(person22.saved.layout);
+cache22['nvt.return20']=String(person22.saved.idle||0);
+if(!person22.camera)store22.nvtBell='off';
+function brief22(){
+ var bar=$('brief22');if(!bar||bar.hidden)return;
+ var s=lastMQ&&Date.now()-lastMQ<15000&&state.solar||{};
+ ['solar','home','grid'].forEach(function(k){var v=s[k]&&s[k].p;$('watts22'+k).textContent=typeof v==='number'&&isFinite(v)?Math.round(v)+' W':'—'})
+}
+setInterval(brief22,3000);
+if(!person22.edit)document.body.classList.add('noEdit22');
+if(!person22.camera)document.body.classList.add('noCam22');
+function changed22(){
+ if(!person22.edit)return;dirty22=true;clearTimeout(saveTimer22);saveTimer22=setTimeout(sync22,350)
+}
+function sync22(){
+ if(!dirty22||saving22||conflict22)return;
+ var payload={layout:bundle21(pages20,home21),settings:prefsData7(cfg),idle:idle20,rev:rev22};
+ saving22=true;dirty22=false;
+ fetch('/profile?view='+person22.view,{method:'POST',headers:{'Content-Type':'application/json','X-Account':person22.uid},body:JSON.stringify(payload)}).then(function(r){
+ if(r.status===401){expired22();return}
+ if(r.status===409){conflict22=true;throw Error('Bố cục đã đổi trên máy khác. Tải lại để nhận bản mới.')}
+ if(!r.ok)throw Error('Chưa lưu được. Kiểm tra kết nối hoặc giảm dung lượng ảnh.');
+ return r.json()
+ }).then(function(x){saving22=false;if(!x)return;rev22=x.rev;if(dirty22)sync22();else msg('Đã lưu trên TX3')}).catch(function(e){dirty22=true;saving22=false;msg(e.message)})
+}
+function expired22(){dirty22=saving22=false;work21=null;document.body.textContent='Phiên đã kết thúc';location.replace('/')}
+function check22(){
+ if(document.hidden)return;
+ fetch('/me').then(function(r){if(r.status===401){expired22();return}return r.json()}).then(function(u){
+ if(!u)return;if(u.uid!==person22.uid){expired22();return}
+ if(dirty22||saving22||work21||editing||pop)return;
+ fetch('/profile?view='+person22.view).then(function(r){return r.json()}).then(function(x){if(x.rev!==rev22&&!work21&&!editing&&!dirty22&&!saving22&&!pop)location.reload()}).catch(function(){})
+ }).catch(function(){})
+}
+window.addEventListener('pageshow',function(e){if(e.persisted)location.reload()});
+document.addEventListener('visibilitychange',check22);setInterval(check22,20000);
+window.addEventListener('beforeunload',function(e){if(dirty22||saving22||work21){e.preventDefault();e.returnValue=''}});
+function menuAccount22(){
+ var choices={phone:'Điện thoại',tablet:'Máy tính bảng',desktop:'Máy tính',wall:'Màn hình treo tường'};
+ modal('account22','<div id=menu22><div class=row><h2>'+esc(person22.name)+'</h2><button onclick="closeBox()">Đóng</button></div><p>'+choices[person22.view]+' · '+(person22.edit?'Tự lưu bố cục theo tài khoản':'Không có quyền lưu bố cục')+'</p><select id=choose22></select><button id=switch22>Mở</button><button id=auto22>Tự nhận diện</button><button id=demo22>Xem trước và chỉnh</button><p id=state22></p><button id=try22>Lưu lại</button><button id=exit22>Đăng xuất</button></div>');
+ Object.keys(choices).forEach(function(k){$('choose22').add(new Option(choices[k],k))});$('choose22').value=person22.view;
+ $('state22').textContent=conflict22?'Có bản mới trên máy khác. Tải lại trang để đồng bộ.':dirty22||saving22?'Đang chờ lưu lên TX3.':'';
+ $('try22').hidden=!dirty22||conflict22;$('try22').onclick=sync22;
+ $('switch22').onclick=function(){localStorage.setItem('view22',$('choose22').value);location.href='/'};
+ $('auto22').onclick=function(){localStorage.removeItem('view22');location.href='/'};
+ $('demo22').hidden=window.self!==window.top||!person22.edit||innerWidth<850;
+ $('demo22').onclick=function(){
+ var k=$('choose22').value,wh={phone:[390,844],tablet:[1024,768],desktop:[1440,900],wall:[1024,768]}[k];closeBox();
+ var wrap=make21(document.body,'div','');wrap.id='preview22';var quit=make21(wrap,'button','','Đóng bản xem trước');
+ var frame=make21(wrap,'iframe','');frame.width=wh[0];frame.height=wh[1];frame.src='/?view='+k;
+ quit.onclick=function(){if(frame.contentWindow.work21||frame.contentWindow.dirty22||frame.contentWindow.saving22)return alert('Hãy lưu hoặc hủy thay đổi trước.');wrap.remove();check22()}
+ };
+ $('exit22').onclick=function(){fetch('/logout',{method:'POST'}).then(function(r){if(r.ok){dirty22=saving22=false;location.replace('/')}})}
+}
+"""
+def personal22(html,u,view,record):
+    info=dict(view=view,uid=u['uid'],name=u['name'],edit=u['edit'],camera=u['camera'],saved=record)
+    script=SCRIPT22.replace('DATA22',json.dumps(info).replace('<',r'\u003c'))
+    result=html.replace('localStorage','store22').replace('</style>',STYLE22+'</style>',1)
+    result=result.replace('</header>','<button id=member22 aria-label="Tài khoản">☰</button></header>',1)
+    result=result.replace("'use strict';","'use strict';"+script,1)
+    result=result.replace("if(job)job.x=x;", "x.setRequestHeader('X-Account',person22.uid);if(job)job.x=x;")
+    result=result.replace("function base21(){","function base21(){if(person22.view==='phone'&&!active20)return [item21('cards',0,0,24,16)];")
+    result=result.replace("x.onload=function(){if(job&&", "x.onload=function(){if(x.status===401){check22()}if(job&&")
+    result=result.replace("b.disabled=!state.lanControl||!!test", "b.disabled=window.self!==window.top||!!(a&&!a[1].can22)||!state.lanControl||!!test")
+    result=result.replace('function offer7(){','function offer7(){return;')
+    result=result.replace("function camera(bell,test){","function camera(bell,test){if(!person22.camera)return msg('Chưa có quyền camera.');")
+    result=result.replace("function frame(){","function frame(){if(!person22.camera)return;")
+    result=result.replace("function send(d,c,value){","function send(d,c,value){if(window.top!==window.self||!c.can22)return msg('Kênh này chỉ được xem.');")
+    result=result.replace("function btn(v,label,cl,disabled){","function btn(v,label,cl,disabled){if(!c.can22||window.top!==window.self)disabled=true;")
+    result=result.replace("function settings(){","function settings(){if(!person22.edit)return;")
+    result=result.replace("function editor20(a,idle){","function editor20(a,idle){if(!person22.edit)return;")
+    result=result.replace("<main id=board>","<main id=board><div id=brief22 hidden><span>Mặt trời<b id=watts22solar>—</b></span><span>Tiêu thụ<b id=watts22home>—</b></span><span>Điện lưới<b id=watts22grid>—</b></span></div>",1)
+    result=result.replace("function place20(){","""function place20(){
+ $('brief22').hidden=true;
+ if(!active20&&!activeGrid21()&&person22.view==='phone'&&!editing){
+   ['pv','cam','calendar','weather'].forEach(function(id){$(id).style.display='none'});$('cam').hidden=true;
+   var e=$('cards');e.style.display='';e.hidden=false;e.style.left='0px';e.style.top='86px';e.style.width='100%';e.style.height='calc(100% - 86px)';$('brief22').hidden=false;brief22();$('pick8').style.display='';return
+ }""")
+    result=result.replace('var nav20=document.createElement',"""if(!person22.saved.layout&&person22.view==='phone'){
+ pages20=[{name:'Điện mặt trời',type:'solar',filter:'',cols:1,size:60},{name:'Lịch',type:'date',filter:'',cols:1,size:50}];
+ if(person22.camera)pages20.push({name:'Camera',type:'watch',filter:'',cols:1,size:50})
+ }
+ if(!person22.saved.settings&&person22.view==='desktop')cfg.cols=2;
+ if(!person22.camera)cfg.mode='calendar';
+ if(!person22.saved.settings&&person22.view==='wall')idle20=1;
+ $('member22').onclick=menuAccount22;ready22=true;
+ var nav20=document.createElement""")
+    result=result.replace("msg('Đã lưu tab trên máy này.')","msg('Đang đồng bộ với TX3…')")
+    result=result.replace('<h3>Bản dùng chung trên TX3</h3>','<div hidden><h3>Bản dùng chung trên TX3</h3>').replace('Tải từ TX3</button>', 'Tải từ TX3</button></div>')
+    return result
 
 def application(nvt,ip,html):
     started=time.monotonic()
@@ -1130,9 +1472,10 @@ def application(nvt,ip,html):
     app.cleanup_ctx.append(startup)
 
     async def handle(req):
-        auth=req.headers.get('Authorization','')
+        member=req.get('member22')
+        auth=nvt.token.decode() if member else req.headers.get('Authorization','')
         path=req.path
-        if path.startswith('/lan/') or path.startswith('/dashboard'):
+        if not member and (path.startswith('/lan/') or path.startswith('/dashboard')):
             if req.headers.get('Host')!=origin[7:] or req.headers.get('Origin',origin)!=origin:
                 raise web.HTTPForbidden()
         if not hmac.compare_digest(auth.encode(),nvt.token):
@@ -1153,7 +1496,7 @@ def application(nvt,ip,html):
             return web.Response(text=html,content_type='text/html',headers=common)
         if path.startswith('/lan/'):
             cfg=session()
-            permission=access(cfg,req.remote)
+            permission=member['scope']!='view' if member and cfg.get('cookie') else access(cfg,req.remote)
             if permission is None:
                 return web.json_response(dict(error='ip' if cfg.get('cookie') else 'unpaired',
                                                ip=req.remote),status=401,headers=common)
@@ -1192,22 +1535,35 @@ def application(nvt,ip,html):
                         monitor.track('Gateway',True)
                         gateway[:]=[time.monotonic(),"HTTP 200"]
                         latest=session()
-                        permission=access(latest,req.remote)
+                        permission=member['scope']!='view' if member else access(latest,req.remote)
                         if permission is None:
                             return web.json_response(dict(error='ip',ip=req.remote),status=401,headers=common)
                         if latest.get('cookie')!=cfg.get('cookie'):
                             return web.json_response({},status=409,headers=common)
+                        if member:
+                            if not member['camera']:
+                                data.pop('ring',None)
+                            for device in data.get('devices',[]):
+                                for cap in device.get('caps',[]):
+                                    cap['can22']=can22(member,device['platform'],device['id'],cap['id'])
                         data['lanControl']=permission
                         return web.json_response(data,headers=common)
                 except (asyncio.TimeoutError,OSError,ValueError,ClientError):
                     monitor.track('Gateway',False)
                     gateway[1]="Lỗi kết nối hoặc dữ liệu"
                     return web.json_response({},status=502,headers=common)
-            if req.method!='POST' or req.headers.get('Origin')!=origin:
+            if req.method!='POST' or (not member and req.headers.get('Origin')!=origin):
                 raise web.HTTPForbidden()
             if route not in ('/prefs','/sync','/command'):
                 raise web.HTTPForbidden()
             data=await req.read()
+            if member:
+                try:
+                    data=command22(member,data)
+                except (ValueError,KeyError,TypeError,RecursionError):
+                    raise web.HTTPBadRequest()
+                if not member22(req.cookies.get(COOKIE22),database22(),req.host.lower()):
+                    raise web.HTTPUnauthorized()
             if not permission:
                 if route!='/prefs':
                     raise web.HTTPForbidden()
@@ -1247,7 +1603,23 @@ def application(nvt,ip,html):
         finally:
             body.close()
         return response
+    async def https22(app):
+        cred=Path(os.environ['CREDENTIALS_DIRECTORY'])
+        runner=web.AppRunner(account_app22(ip,html,handle),access_log=None)
+        try:
+            ctx=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            ctx.load_cert_chain(cred/'webcert',cred/'webkey')
+            await runner.setup()
+            await web.TCPSite(runner,ip,8446,ssl_context=ctx).start()
+        except (OSError,ValueError) as exc:
+            print('HTTPS 8446:',type(exc).__name__,flush=True)
+        try:
+            yield
+        finally:
+            await runner.cleanup()
     app.router.add_route('*','/{path:.*}',handle)
+    if os.getenv('CREDENTIALS_DIRECTORY') and (Path(os.environ['CREDENTIALS_DIRECTORY'])/'webcert').exists():
+        app.cleanup_ctx.append(https22)
     return app
 
 
