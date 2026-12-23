@@ -448,8 +448,35 @@ async def switches(cookie):
     prefs=await gateway(cookie,'/prefs',{'action':'read'})
     return channels(await gateway(cookie,'/state'),prefs.get('settings') or {})
 
+def valid_steps(r):
+    for field,limit in [('extra',5),('guards',6)]:
+        items=r.get(field,[])
+        if not isinstance(items,list) or len(items)>limit:
+            return False
+        for step in items:
+            if (not isinstance(step,dict) or not isinstance(step.get('target'),str) or
+                not 1<=len(step['target'])<=300 or type(step.get('on')) is not bool or
+                set(step)!=({'target','on','delay'} if field=='extra' else {'target','on'})):
+                return False
+            if field=='extra' and (type(step['delay']) is not int or not 0<=step['delay']<=3600):
+                return False
+    return r.get('match','all') in ('all','any')
+
+def rule_channels(r):
+    return [r['target']]+[v['target'] for v in r.get('extra',[])+r.get('guards',[])]
+
+def guards_ok(r,choices):
+    checks=[]
+    for step in r.get('guards',[]):
+        k=step['target']
+        ch=choices[k]
+        if not ch['ready'] or type(ch['value']) is not bool or ch['title']!=r['labels'][k]:
+            return False
+        checks.append(ch['value'] is step['on'])
+    return not checks or (all(checks) if r['match']=='all' else any(checks))
+
 def valid_rule(r):
-    return (isinstance(r,dict) and isinstance(r.get('name'),str) and 1<=len(r['name'].strip())<=60
+    return (isinstance(r,dict) and valid_steps(r) and isinstance(r.get('name'),str) and 1<=len(r['name'].strip())<=60
         and r.get('when') in ('time','bell','above','below')
         and isinstance(r.get('at'),str) and bool(re.fullmatch(r'(?:[01][0-9]|2[0-3]):[0-5][0-9]',r['at']))
         and isinstance(r.get('days'),list) and 1<=len(r['days'])<=7
@@ -493,6 +520,10 @@ class Scenes:
             self.invalid=True
             self.rules={}
         self.memory={}
+        self.running={}
+        for r in self.rules.values():
+            if r.get('result') in ('Đang chạy chuỗi','Đang kiểm tra'):
+                r['result']='Đã dừng khi khởi động lại'
         self.lock=asyncio.Lock()
         self.error=''
         self.job=None
@@ -521,7 +552,7 @@ class Scenes:
                     raise ValueError
                 i=i or uuid.uuid4().hex
                 rules[i]={k:r[k] for k in ('name','when','at','watts','target','on','days')}
-                rules[i].update(enabled=False,id=i)
+                rules[i].update(enabled=False,id=i,extra=r.get('extra',[]),guards=r.get('guards',[]),match=r.get('match','all'))
             elif op=='delete':
                 del rules[i]
             elif op=='toggle':
@@ -530,21 +561,52 @@ class Scenes:
                     raise ValueError
                 if not r['enabled']:
                     cookie=obj(SESSION)['cookie']
-                    option=(await switches(cookie))[r['target']]
-                    if not option['ready'] or cookie!=obj(SESSION)['cookie']:
+                    choices=await switches(cookie)
+                    labels={k:choices[k]['title'] for k in rule_channels(r)}
+                    option=choices[r['target']]
+                    if not all(choices[k]['ready'] and type(choices[k]['value']) is bool for k in labels) or cookie!=obj(SESSION)['cookie']:
                         raise ValueError
-                    rules[i]=dict(r,enabled=True,armed=time.time(),account=hashlib.sha256(cookie.encode()).hexdigest(),label=option['title'])
+                    rules[i]=dict(r,labels=labels,enabled=True,armed=time.time(),account=hashlib.sha256(cookie.encode()).hexdigest(),label=option['title'])
                 else:
                     rules[i]=dict(r,enabled=False)
+                    if r.get('result')=='Đang chạy chuỗi':
+                        rules[i]['result']='Đã tạm dừng'
             else:
                 raise ValueError
             self.save(rules)
+            task=self.running.pop(i,None)
+            if task and not task.done():
+                task.cancel()
             self.memory.pop(i,None)
             return self.view()
 
     def view(self):
         return dict(rules=[{k:v for k,v in r.items() if k!='account'} for r in self.rules.values()],
             warning="Kiểm tra /opt/nvt/scenes.json" if self.invalid else self.error,toolMessage=self.message)
+
+    async def follow(self,r,cookie):
+        i=r['id']
+        for n,step in enumerate(r['extra'],2):
+            await asyncio.sleep(step['delay'])
+            async with self.lock:
+                if self.rules.get(i,{}).get('run')!=r['run'] or not self.rules[i]['enabled']:
+                    return
+                try:
+                    if obj(SESSION)['cookie']!=cookie:
+                        raise ValueError
+                    k=step['target']
+                    ch=(await switches(cookie))[k]
+                    if (not ch['ready'] or ch['title']!=r['labels'][k] or
+                        type(ch['value']) is not bool or obj(SESSION)['cookie']!=cookie):
+                        raise ValueError
+                    if ch['value'] is not step['on']:
+                        await gateway(cookie,'/command',dict(ch['command'],value=step['on']))
+                except Exception:
+                    self.save({**self.rules,i:dict(self.rules[i],result=f'Dừng tại bước {n} · kiểm tra Gateway và thiết bị')})
+                    return
+        async with self.lock:
+            if self.rules.get(i,{}).get('run')==r['run'] and self.rules[i]['enabled']:
+                self.save({**self.rules,i:dict(self.rules[i],result='Đã xử lý '+str(len(r['extra'])+1)+' bước')})
 
     async def tick(self,ip,password):
         active=[r for r in self.rules.values() if r['enabled']]
@@ -567,22 +629,31 @@ class Scenes:
         for r in active:
             i=r['id']
             async with self.lock:
+                if i in self.running and not self.running[i].done():
+                    continue
                 if self.rules.get(i)!=r or not due(r,self.memory.setdefault(i,{}),s,time.time()):
                     continue
-                r=dict(r,last=int(time.time()),result='Đang kiểm tra')
+                r=dict(r,last=int(time.time()),run=secrets.token_hex(8),result='Đang kiểm tra')
                 self.save({**self.rules,i:r})
                 try:
                     cookie=obj(SESSION)['cookie']
                     if hashlib.sha256(cookie.encode()).hexdigest()!=r['account']:
                         raise ValueError
-                    ch=(await switches(cookie))[r['target']]
-                    if not ch['ready'] or ch['title']!=r['label'] or obj(SESSION)['cookie']!=cookie:
+                    choices=await switches(cookie)
+                    if not guards_ok(r,choices):
+                        self.save({**self.rules,i:dict(r,result='Bỏ qua · điều kiện chưa đạt hoặc dữ liệu cũ')})
+                        continue
+                    ch=choices[r['target']]
+                    if not ch['ready'] or type(ch['value']) is not bool or ch['title']!=r['label'] or obj(SESSION)['cookie']!=cookie:
                         raise ValueError
                     if ch['value'] is r['on']:
                         result='Đã đúng trạng thái'
                     else:
                         await gateway(cookie,'/command',dict(ch['command'],value=r['on']))
                         result='Đã gửi lệnh'
+                    if r.get('extra'):
+                        result='Đang chạy chuỗi'
+                        self.running[i]=asyncio.create_task(self.follow(r,cookie))
                 except Exception:
                     result='Chưa xác nhận · kiểm tra Gateway và kênh'
                 self.save({**self.rules,i:dict(r,result=result)})
@@ -723,6 +794,9 @@ def app(ip,password,secret):
         finally:
             engine.cancel()
             await asyncio.gather(engine,return_exceptions=True)
+            for job in scenes.running.values():
+                job.cancel()
+            await asyncio.gather(*scenes.running.values(),return_exceptions=True)
             task.cancel()
             await asyncio.gather(task,return_exceptions=True)
     site.cleanup_ctx.append(lifetime)
@@ -895,7 +969,7 @@ a{color:#88ead8;display:inline-block;margin:0 16px 6px 0}button:hover{filter:bri
 #days115{display:flex;flex-wrap:wrap;gap:12px;margin-top:16px}#days115 input{width:auto}
 .card115{background:#091c2b;border:1px solid #284758;border-radius:14px;padding:14px;margin:6px 0;overflow-wrap:anywhere}
 .card115 button{font-size:14px;padding:10px}.card115 a,summary{cursor:pointer;color:#78e7d2}
-</style><small>NVT HOME SERVER &nbsp; / &nbsp; TX3 MINI &nbsp; / &nbsp; ADMIN 2.2.0</small><h1>Quản trị máy chủ</h1>
+</style><small>NVT HOME SERVER &nbsp; / &nbsp; TX3 MINI &nbsp; / &nbsp; ADMIN 2.3.0</small><h1>Quản trị máy chủ</h1>
 <section id="login"><label>Mật khẩu quản trị HTTPS<input id="pw" type="password" autocomplete="current-password"></label><button id="enter">Đăng nhập</button></section>
 <div id="note" role="status"></div>
 <main id="panel" hidden>
@@ -932,6 +1006,12 @@ a{color:#88ead8;display:inline-block;margin:0 16px 6px 0}button:hover{filter:bri
 <label>Kênh thiết bị<select id="target115"></select></label>
 <label>Thao tác<select id="on115"><option value="1">Bật</option><option value="0">Tắt</option></select></label>
 </div>
+<details><summary>Điều kiện bổ sung và chuỗi hành động</summary>
+<p>Kiểm tra một lần ngay khi kích hoạt. Nếu có kênh mất kết nối, ngữ cảnh sẽ bỏ qua.</p>
+<select id="mode23"><option value="all">Tất cả điều kiện (AND)</option><option value="any">Ít nhất một điều kiện (OR)</option></select>
+<div id="guards23"></div><button id="addGuard23" class="alt">＋ Điều kiện</button>
+<p>Thêm tối đa 5 bước sau hành động đầu tiên. Tạm dừng ngữ cảnh sẽ hủy các bước còn chờ. Không dùng cho tải cần tự ngắt an toàn.</p>
+<div id="extra23"></div><button id="addStep23" class="alt">＋ Bước tiếp theo</button></details>
 <div id="days115" aria-label="Ngày áp dụng"></div><p>Chọn Tải thiết bị để lấy kênh từ Gateway. Ngưỡng tính theo tổng công suất MPPT, không phải điện dư. Điều kiện phải duy trì 30 giây. Lưu xong cần kích hoạt riêng.</p>
 <button id="fetch115" class="alt">Tải thiết bị</button><button id="save115">Lưu ngữ cảnh</button><button class="alt" id="reset115">Hủy</button></details></section>
 <section class="wide"><h2>Kho tiện ích NVT</h2>
@@ -994,7 +1074,30 @@ function pick115(key){
 el('trigger').onchange=function(){
  el('clockBox').hidden=this.value!=='time';el('powerBox').hidden=['above','below'].indexOf(this.value)<0
 };
+var draft23={extra:[],guards:[]};
+function rows23(){
+ ['guards','extra'].forEach(function(group){
+  var box=el(group+'23');box.textContent='';
+  draft23[group].forEach(function(s,i){
+   var line=add115(box,'div','');line.className='form115';
+   var choice=add115(line,'select','');choice.add(new Option('Chọn kênh',''));
+   Object.keys(options115).forEach(function(k){choice.add(new Option(options115[k],k))});
+   if(s.target&&!options115[s.target])choice.add(new Option(s.target,s.target));
+   choice.value=s.target;choice.onchange=function(){s.target=this.value};
+   var sw=add115(line,'select','');sw.add(new Option('Bật','1'));sw.add(new Option('Tắt','0'));sw.value=s.on?'1':'0';sw.onchange=function(){s.on=this.value==='1'};
+   if(group==='extra'){
+    var label=add115(line,'label','Chờ sau bước trước (giây)');
+    var delay=add115(label,'input','');delay.type='number';delay.min=0;delay.max=3600;delay.value=s.delay;delay.oninput=function(){s.delay=this.value===''?-1:Number(this.value)}
+   }
+   add115(line,'button','Bỏ',function(){draft23[group].splice(i,1);rows23()})
+  })
+ })
+}
+el('addGuard23').onclick=function(){if(draft23.guards.length<6){draft23.guards.push({target:'',on:true});rows23()}};
+el('addStep23').onclick=function(){if(draft23.extra.length<5){draft23.extra.push({target:'',on:true,delay:5});rows23()}};
 function editScene(r){
+ draft23=JSON.parse(JSON.stringify({guards:r.guards||[],extra:r.extra||[]}));
+ el('mode23').value=r.match||'all';rows23();
  weekdays.forEach(function(day,i){el('day115'+i).checked=!r.days||r.days.indexOf(i)>=0});
  edit115=r.id||'';el('sceneName').value=r.name||'';el('trigger').value=r.when||'time';el('trigger').onchange();
  el('clock115').value=r.at||'18:00';el('power115').value=r.watts==null?500:r.watts;el('on115').value=r.on===false?'0':'1';
@@ -1008,10 +1111,10 @@ el('save115').onclick=function(){
  var days=[];weekdays.forEach(function(day,i){if(el('day115'+i).checked)days.push(i)});
  if(!days.length){el('note').textContent='Chọn ít nhất một ngày.';return}
  if(!target||!name){el('note').textContent='Nhập tên và chọn kênh thiết bị.';return}
- run('scene',{id:edit115,op:'save',rule:{days:days,target:target,name:name,when:when,at:when==='time'?el('clock115').value:'18:00',watts:when==='above'||when==='below'?parseInt(el('power115').value,10):0,on:el('on115').value==='1'}})
+ run('scene',{id:edit115,op:'save',rule:{extra:draft23.extra,guards:draft23.guards,match:el('mode23').value,days:days,target:target,name:name,when:when,at:when==='time'?el('clock115').value:'18:00',watts:when==='above'||when==='below'?parseInt(el('power115').value,10):0,on:el('on115').value==='1'}})
 };
 function show115(d){
- if(d.options){options115=d.options;pick115(el('target115').value);return}
+ if(d.options){options115=d.options;rows23();pick115(el('target115').value);return}
  if(d.rules){
  el('sceneErr').textContent=d.warning||'';var box=el('sceneRows');box.textContent='';
  if(!d.rules.length)add115(box,'p','Chưa có ngữ cảnh. Mở mục bên dưới để tạo.');
@@ -1020,6 +1123,9 @@ function show115(d){
  var trigger={time:r.at,bell:'Chuông cửa',above:'Trên '+r.watts+' W',below:'Dưới '+r.watts+' W'}[r.when];
  add115(row,'b',r.name+' · '+(r.enabled?'Đang bật':'Đã tắt'));
  var summary=(r.days.length===7?'Hằng ngày':r.days.map(function(i){return weekdays[i]}).join(', '))+' · '+trigger+' → '+(r.on?'Bật ':'Tắt ')+(r.label||options115[r.target]||r.target);
+ function describe(s){return (s.on?'Bật ':'Tắt ')+((r.labels||{})[s.target]||options115[s.target]||s.target)}
+ if((r.guards||[]).length)summary+=' · Nếu '+r.guards.map(describe).join(r.match==='all'?' và ':' hoặc ');
+ (r.extra||[]).forEach(function(step){summary+=' → '+step.delay+'s · '+describe(step)});
  add115(row,'p',summary);
  if(r.last)add115(row,'p',new Date(r.last*1000).toLocaleString()+' · '+r.result);
  add115(row,'button',r.enabled?'Tạm dừng':'Kích hoạt',function(){if(r.enabled||confirm('Kích hoạt '+summary+'? Chỉ dùng cho thiết bị an toàn.'))run('scene',{op:'toggle',id:r.id,enabled:!r.enabled})});
@@ -1286,8 +1392,8 @@ def setup(identifier):
             sys.exit('Cần mật khẩu riêng, đủ dài và nhập trùng khớp.')
         salt=os.urandom(16)
         write(AUTH,salt+key(pw,salt))
-    if version(read(Path(__file__).with_name('lan.py'))) < (2,2,0):
-        sys.exit('Cần Dashboard LAN từ v2.2.0')
+    if version(read(Path(__file__).with_name('lan.py'))) < (2,3,0):
+        sys.exit('Cần Dashboard LAN từ v2.3.0')
     lan.install_lan(identifier)
     install.write(ROOT/'admin.py',Path(__file__).read_bytes(),0o600)
     setup_addons(install)
