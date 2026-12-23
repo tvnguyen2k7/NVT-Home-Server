@@ -58,7 +58,7 @@ function pair(){
     html=html.replace("function send(d,c,value){","function send(d,c,value){if(!state.lanControl)return msg('Điều khiển đang tắt trên HTTP');")
     html=html.replace("b.disabled=!!test||demo||!a", "b.disabled=!state.lanControl||!!test||demo||!a")
     html=html.replace("b.textContent=test||demo?", "b.textContent=!state.lanControl?'Chỉ xem':test||demo?")
-    html=html.replace('v1.0.1 · Camera','v2.2.0 · Camera')
+    html=html.replace('v1.0.1 · Camera','v2.3.0 · Camera')
     html=html.replace('</style>','''
 #cards button[data-a],#openGate{touch-action:manipulation}
 #cards button[data-a]:active,#openGate:active{transform:scale(.94);filter:brightness(1.45)}
@@ -157,6 +157,9 @@ def tab_page(html):
 .row20 input,.row20 select,.row20 button{margin:3px;min-height:44px;width:auto;max-width:98%}
 .row20 select{font:inherit;background:#163448;color:white;padding:7px;border:1px solid #436372;border-radius:9px}
 .row20 input{max-width:175px}
+.notices23{width:100%;height:100%;text-align:left;padding:8px;overflow:auto}
+.notices23 b{color:#ffda9c}.notices23 p{border-top:1px solid #ffffff26;padding:8px 0;margin:0;font-size:14px}
+.pick23{font:inherit;padding:10px;border-radius:10px;color:white;background:#18364e}.quick23{width:95%;white-space:normal;font-size:inherit;min-height:46px}
 #tools21{position:fixed;top:1px;left:0;right:0;background:#092031;z-index:3;white-space:nowrap;overflow-x:auto;padding:3px;-webkit-overflow-scrolling:touch}
 #tools21 button,#lib21 button,#devices21 button{padding:8px 11px;margin:1px 3px;min-height:42px}
 #save21{background:#77ead2;color:#092334}
@@ -203,15 +206,74 @@ body.edit21 #board{isolation:isolate}
 
 TABS_JS=r"""var pages20=[],active20=0,scroll20=[],draft20,undo20=null,last20=Date.now(),cols20=1;
 var home21=null,work21=null,selection21=0,history21=[],redo21=[],preview21=false,drag21=null;
-var names21={pv:'MQ Solar',calendar:'Lịch âm dương',weather:'Thời tiết',cam:'Camera cổng',cards:'Nhóm thiết bị',clock:'Đồng hồ',analog:'Đồng hồ kim',photo:'Ảnh cá nhân',note:'Văn bản',health:'Trạng thái TX3',chart:'Công suất 24 giờ',device:'Công tắc'};
+var names21={quick:'Ngữ cảnh nhanh',notices:'Trung tâm thông báo',pv:'MQ Solar',calendar:'Lịch âm dương',weather:'Thời tiết',cam:'Camera cổng',cards:'Nhóm thiết bị',clock:'Đồng hồ',analog:'Đồng hồ kim',photo:'Ảnh cá nhân',note:'Văn bản',health:'Trạng thái TX3',chart:'Công suất 24 giờ',device:'Công tắc'};
 var native21=['pv','calendar','weather','cam','cards'];
 function activeGrid21(){return editing?null:work21||(active20?current20().grid:home21)}
 function clash21(a,b){return a.x<b.x+b.w&&b.x<a.x+a.w&&a.y<b.y+b.h&&b.y<a.y+a.h}
 function fits21(a){return a.x>=0&&a.y>=0&&a.w>=4&&a.h>=2&&a.x+a.w<=24&&a.y+a.h<=16}
+var busy23=false;
+function choices23(){
+ var map=Object.create(null);
+ devices().forEach(function(d){
+  if(cfg.hidden[key(d)])return;
+  d.caps.forEach(function(c){
+   var k=chan(d,c),title=(cfg.names[key(d)]||d.name)+' · '+(cfg.names[k]||c.name||c.id);
+   if(c.type!=='bool'||gate(d,c)||cfg.roller===k||cfg.extras8.omit[k]||c.can22===false||/cổng|cửa|khóa|khoá|gate|door|lock|roller/i.test(title+' '+d.name))return;
+   map[k]={d:d,c:c,title:title}
+  })
+ });return map
+}
+function quickForm23(t,edit){
+ var map=choices23(),sel=t.ref?JSON.parse(t.ref):[];
+ modal('quick23','<div class=row><h2>Ngữ cảnh nhanh</h2><button id=ok23 class=good>Lưu</button><button onclick="closeBox()">Hủy</button></div><input id=name23 maxlength=60 placeholder="Tên nút, ví dụ Đi ngủ"><p>Chọn tối đa 6 công tắc an toàn. Lệnh chạy ngay theo thứ tự hiển thị, có xác nhận khi bấm.</p><div id=pick23></div>');
+ $('name23').value=t.text;
+ var rows=[];
+ Object.keys(map).forEach(function(k){
+  var row=make21($('pick23'),'label','row',map[k].title),s=make21(row,'select','pick23');
+  s.add(new Option('Bỏ qua',''));s.add(new Option('Bật','1'));s.add(new Option('Tắt','0'));
+  sel.forEach(function(a){if(a[0]===k)s.value=a[1]?'1':'0'});rows.push([k,s])
+ });
+ if(!rows.length)make21($('pick23'),'p','','Chưa có kênh phù hợp. Kiểm tra quyền và kết nối Gateway.');
+ $('ok23').onclick=function(){
+  var a=rows.filter(function(r){return r[1].value!==''}).map(function(r){return [r[0],r[1].value==='1']});
+  if(!a.length||a.length>6||!$('name23').value.trim()||JSON.stringify(a).length>2048)return msg('Nhập tên và chọn từ 1 đến 6 kênh.');
+  var next=copy21(t);next.text=$('name23').value.trim();next.ref=JSON.stringify(a);closeBox();
+  if(edit){var grid=copy21(work21);grid[selection21]=next;change21(grid,selection21)}else add21(next)
+ }
+}
+function validQuick23(text){
+ try{var a=JSON.parse(text);return a.length<=6&&a.length>0&&a.every(function(v){return Array.isArray(v)&&v.length===2&&typeof v[0]==='string'&&typeof v[1]==='boolean'})}catch(e){return false}
+}
+function runQuick23(t){
+ if(work21||busy23||window.top!==window.self||!state.lanControl)return msg('Chưa thể chạy ngữ cảnh trên màn hình này.');
+ var list=JSON.parse(t.ref),sent=0;
+ function get(a){
+  var m=choices23()[a[0]];
+  if(!m||!ready(m.d)||typeof m.c.value!=='boolean'||!state.lanControl)throw Error();
+  return m
+ }
+ try{if(!confirm(t.text+'?\n'+list.map(function(a){return (a[1]?'Bật ':'Tắt ')+get(a).title}).join('\n')))return}catch(e){return msg('Kiểm tra quyền hoặc thiết bị đang ngoại tuyến.')}
+ busy23=true;
+ list.reduce(function(chain,a){return chain.then(function(){
+  var m=get(a);if(m.c.value===a[1])return;
+  return api('command',{platform:m.d.platform,deviceId:m.d.id,capability:m.c.id,value:a[1],gate:false}).then(function(){sent++})
+ })},Promise.resolve()).then(function(){msg('Đã gửi '+sent+' lệnh. Đang đọc lại trạng thái.')},function(){msg('Dừng sau '+sent+' lệnh. Kiểm tra thiết bị.')}).then(function(){busy23=false;refresh5()})
+}
+function notices23(e,h){
+ if(!h){e.textContent='Chưa có dữ liệu TX3';return}
+ if(e._health===h)return;e._health=h;e.textContent='';
+ var rows=h.journal||[],warnings=[];
+ if(!h.mqtt)warnings.push('MQTT mất kết nối');
+ if(h.free!=null&&h.free<2)warnings.push('Ổ hệ thống còn '+h.free+' GiB');
+ if(h.history_ok===false)warnings.push('Không ghi được lịch sử');
+ var box=make21(e,'div','notices23');make21(box,'b','',warnings.join(' · ')||'Sự kiện TX3');
+ rows.forEach(function(r){make21(box,'p','',new Date(r[0]*1000).toLocaleString()+' · '+r[1]+(r[1].indexOf('Khởi động')===0?'':r[2]?' · Phục hồi':' · Gián đoạn'))});
+ if(!rows.length)make21(box,'p','','Chưa có sự kiện')
+}
 function gridValid21(g){
  if(g==null)return true;
  return Array.isArray(g)&&g.length>0&&g.length<=18&&g.every(function(t,i){
-  return t&&typeof t.kind==='string'&&Object.prototype.hasOwnProperty.call(names21,t.kind)&&typeof t.text==='string'&&t.text.length<=180&&typeof t.ref==='string'&&(t.kind==='photo'?t.ref.length<=200000&&/^data:image[/]jpeg;base64,[A-Za-z0-9+/]+=*$/.test(t.ref):t.ref.length<=256)&&/^#[0-9a-f]{6}$/i.test(t.color)&&[t.x,t.y,t.w,t.h,t.font,t.alpha,t.radius].every(Number.isInteger)&&t.font>=12&&t.font<=60&&t.alpha>=30&&t.alpha<=100&&t.radius>=0&&t.radius<=36&&fits21(t)&&!g.slice(0,i).some(function(q){return clash21(t,q)||(t.kind===q.kind&&(native21.indexOf(t.kind)>=0||(t.kind==='device'&&t.ref===q.ref)))})
+  return t&&typeof t.kind==='string'&&Object.prototype.hasOwnProperty.call(names21,t.kind)&&typeof t.text==='string'&&t.text.length<=180&&typeof t.ref==='string'&&(t.kind==='photo'?t.ref.length<=200000&&/^data:image[/]jpeg;base64,[A-Za-z0-9+/]+=*$/.test(t.ref):t.kind==='quick'?t.ref.length<=2048&&validQuick23(t.ref):t.ref.length<=256)&&/^#[0-9a-f]{6}$/i.test(t.color)&&[t.x,t.y,t.w,t.h,t.font,t.alpha,t.radius].every(Number.isInteger)&&t.font>=12&&t.font<=60&&t.alpha>=30&&t.alpha<=100&&t.radius>=0&&t.radius<=36&&fits21(t)&&!g.slice(0,i).some(function(q){return clash21(t,q)||(t.kind===q.kind&&(native21.indexOf(t.kind)>=0||(t.kind==='device'&&t.ref===q.ref)))})
  })
 }
 function item21(kind,x,y,w,h){return {kind:kind,x:x,y:y,w:w,h:h,font:kind==='clock'?36:16,text:kind==='note'?'Nhà mình':'',ref:'',color:'#193b54',alpha:100,radius:18}}
@@ -250,9 +312,11 @@ function draw21(g){
   e.style.setProperty('--radius21',t.radius+'px');e.style.setProperty('--alpha21',t.alpha/100);e.style.setProperty('--color21',t.color);e.style.setProperty('--font21',t.font+'px');
   if(t.kind==='calendar')e.className='style21 '+(e.clientHeight<256?'compactCal ':'')+(e.clientWidth<355?'slimCal':'');
   if(t.kind==='cards'){cols20=cfg.extras8.list?1:Math.min(current20()?current20().cols:cfg.cols,Math.max(1,Math.floor(e.clientWidth/205)));e.style.gridTemplateColumns='repeat('+cols20+',minmax(0,1fr))'}
+  if(t.kind==='quick'){var b=make21(e,'button','good quick23','▶ '+t.text);b.onclick=function(){runQuick23(t)}}
+  if(t.kind==='notices')data21('health');
   if(t.kind==='note')e.textContent=t.text;
   if(t.kind==='photo'){var pic=make21(e,'img','');pic.style.cssText='width:100%;height:100%;object-fit:contain';pic.src=t.ref;pic.alt='Ảnh cá nhân'}
-  if(t.kind==='health'||t.kind==='chart')data21(t.kind);
+  if(t.kind==='notices'||t.kind==='health'||t.kind==='chart')data21(t.kind==='notices'?'health':t.kind);
   if(work21&&!preview21){
    var mask=make21(board,'div','mask21');mask.id='mask21_'+i;rect21(mask,t);
    make21(mask,'span','',names21[t.kind]);make21(mask,'b','','↘');
@@ -300,6 +364,7 @@ function update21(){
  var g=activeGrid21();if(!g)return;
  g.forEach(function(t,i){
   var e=widget21(t,i),k=t.kind;if(!e)return;
+  if(k==='notices')notices23(e,cache21.health);
   if(k==='analog')analog21(e);
   if(k==='clock'){var d=new Date();e.textContent=pad(d.getHours())+':'+pad(d.getMinutes())+(cfg.seconds?':'+pad(d.getSeconds()):'')}
   if(k==='health'){var h=cache21.health;e.textContent=h?'TX3 · '+h.temp+' °C\nRAM trống '+h.ram+' MiB\nMQTT '+(h.mqtt?'đã kết nối':'mất kết nối'):'Chờ dữ liệu TX3'}
@@ -329,7 +394,7 @@ function singles21(list){
   }
  })
 }
-setInterval(function(){var g=activeGrid21();if(!g||document.hidden)return;update21();g.forEach(function(t){if(t.kind==='health'||t.kind==='chart')data21(t.kind)})},1000);
+setInterval(function(){var g=activeGrid21();if(!g||document.hidden)return;update21();g.forEach(function(t){if(t.kind==='notices'||t.kind==='health'||t.kind==='chart')data21(t.kind==='notices'?'health':t.kind)})},1000);
 function select21(i){
  selection21=i;
  work21.forEach(function(t,j){var m=$('mask21_'+j);if(m)m.classList.toggle('chosen21',i===j)});
@@ -388,7 +453,7 @@ function library21(){
  function offer(k,title,ref){
   var b=make21($(ref?'devices21':'lib21'),'button','',title);
   b.disabled=work21.some(function(t){return t.kind===k&&(native21.indexOf(k)>=0||ref&&t.ref===ref)});
-  b.onclick=function(){var t=item21(k,0,0,8,4);t.ref=ref||'';closeBox();add21(t)}
+  b.onclick=function(){var t=item21(k,0,0,8,4);if(k==='quick')return quickForm23(t,false);t.ref=ref||'';closeBox();add21(t)}
  }
  Object.keys(names21).forEach(function(k){if(k!=='device'&&k!=='photo')offer(k,names21[k])});
  var file=make21($('lib21'),'input','');file.type='file';file.hidden=true;file.accept='image/jpeg,image/png,image/webp';file.id='pic21';
@@ -397,7 +462,7 @@ function library21(){
  devices().forEach(function(d,i){if($('cards').querySelector('article[data-i="'+i+'"]'))offer('device',cfg.names[key(d)]||d.name,key(d))})
 }
 function properties21(){
- var t=work21[selection21];
+ var t=work21[selection21];if(t.kind==='quick')return quickForm23(t,true);
  modal('props21','<div class=row><h2>'+names21[t.kind]+'</h2><button id=apply21 class=good>Áp dụng</button><button onclick="closeBox()">Hủy</button></div><div id=fields21></div>');
  var fields=t.kind==='note'?[['text','Văn bản','text']]:[];
  fields=fields.concat([['color','Màu nền','color'],['font','Cỡ chữ cơ bản','range',12,60],['alpha','Độ rõ (%)','range',30,100],['radius','Bo góc','range',0,36],['w','Rộng (24 cột)','range',4,24-t.x],['h','Cao (16 hàng)','range',2,16-t.y]]);
@@ -536,6 +601,19 @@ var nav20=document.createElement('div');nav20.id='nav20';nav20.setAttribute('rol
 """
 
 
+def valid_quick(text):
+    if len(text)>2048:
+        return False
+    try:
+        rows=json.loads(text)
+        return (isinstance(rows,list) and 1<=len(rows)<=6 and
+                all(isinstance(v,list) and len(v)==2 and isinstance(v[0],str) and
+                    0<len(v[0])<=300 and type(v[1]) is bool for v in rows) and
+                len(set(v[0] for v in rows))==len(rows))
+    except (ValueError,RecursionError):
+        return False
+
+
 def check_grid(grid):
     if grid is None:
         return
@@ -543,11 +621,12 @@ def check_grid(grid):
         raise ValueError
     for i,t in enumerate(grid):
         if (not isinstance(t,dict) or set(t)!=set('x y w h kind text ref color alpha font radius'.split())
-            or t['kind'] not in ('analog','photo','pv','weather','calendar','cam','cards','clock','health','chart','device','note')
+            or t['kind'] not in ('quick','notices','analog','photo','pv','weather','calendar','cam','cards','clock','health','chart','device','note')
             or not isinstance(t['text'],str) or len(t['text'])>180
             or not isinstance(t['ref'],str)
             or (t['kind']=='photo' and (len(t['ref'])>200000 or not re.fullmatch('data:image/jpeg;base64,[A-Za-z0-9+/]+={0,2}',t['ref'])))
-            or (t['kind']!='photo' and len(t['ref'])>256)
+            or (t['kind'] not in ('photo','quick') and len(t['ref'])>256)
+            or (t['kind']=='quick' and not valid_quick(t['ref']))
             or not isinstance(t['color'],str) or not re.fullmatch('#[0-9a-fA-F]{6}',t['color'])
             or any(type(t[k]) is not int for k in ('x','y','w','h','alpha','font','radius'))
             or not (0<=t['x']<=24-t['w'] and 0<=t['y']<=16-t['h'] and t['w']>=4 and t['h']>=2
@@ -1086,7 +1165,7 @@ function show(s){
  events.textContent=s.journal.length?'':'Chưa có sự kiện';
  s.journal.forEach(function(e){var row=document.createElement('div');row.textContent=new Date(e[0]*1000).toLocaleString()+' · '+e[1]+(e[1]==='Khởi động dịch vụ NVT'?'':e[2]?' · Đã phục hồi':' · Gián đoạn');events.appendChild(row)})
  events.scrollTop=pos;
- el('stamp').textContent='v2.2.0 · Cập nhật lúc '+new Date().toLocaleTimeString();el('err').textContent=''
+ el('stamp').textContent='v2.3.0 · Cập nhật lúc '+new Date().toLocaleTimeString();el('err').textContent=''
 }
 var busy=false;
 function read(){
@@ -1291,7 +1370,7 @@ def account_app22(ip,html,handler):
         response=await handler(req)
         if path=='/api/health':
             health=json.loads(response.body)
-            return result(**{k:health.get(k) for k in ('temp','ram','mqtt')})
+            return result(**{k:health.get(k) for k in ('temp','ram','mqtt','journal','free','history_ok')})
         if not member22(token,database22(),host):
             raise web.HTTPUnauthorized()
         return response
