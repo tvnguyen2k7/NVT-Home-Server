@@ -203,3 +203,25 @@ Có thể nâng cấp một lần từ bản cũ trên TX3 đã cài LAN, Admin 
 #### Tùy chọn truy cập từ xa
 
 Mặc định Dashboard mới chỉ nhận Host nội bộ. Chưa có tác nhân tunnel hay bản ghi DNS được tạo tự động. Nếu dùng Cloudflare Tunnel, tạo chính sách Cloudflare Access cho tên miền riêng, giới hạn người được phép và bật xác minh Access JWT trong cloudflared. Chỉ định tuyến tên miền Dashboard đến dịch vụ HTTPS của TX3 cổng 8446. Giữ Host bên ngoài trùng tên miền khai báo trong Admin. Cấu hình xác thực chứng chỉ gốc bằng CA phù hợp và tên máy chủ khớp chứng chỉ, dùng chứng chỉ riêng cho đường hầm nếu cần. Không bỏ kiểm tra TLS, không mở port trên router, không định tuyến đến cổng Admin, camera hoặc LAN cũ. Bỏ qua cache cho toàn bộ hostname. Thử bằng tài khoản chỉ xem trước. Xóa tên miền trong Admin để từ chối truy cập qua Host ngoài và tắt route trong Cloudflare. Xem https://developers.cloudflare.com/tunnel/reference/origin-parameters/ .
+
+### NVT 2.3.0 · Cập nhật gộp cho TX3 đang chạy từ USB
+
+Dùng cho TX3 đã cài Armbian, Dashboard LAN và Admin. Trên phiên SSH của TX3 chạy
+
+```bash
+cd ~/NVT-Home-Server && git pull --ff-only && sudo python3 update_tx3.py
+```
+
+Trình cập nhật xác minh USB gốc và UUID, sao lưu tệp ứng dụng, cấu hình, tài khoản, bố cục, lịch sử SQLite và các unit NVT trước khi cài. Không sao chép phiên đăng nhập Dashboard. Bản sao nằm trong thư mục riêng của root tại /root/nvt-pre-update-YYYYMMDD-HHMMSS, có SHA256SUMS. Tệp tar chứa mật khẩu, token và khóa riêng, không mã hóa. Giữ kín, chỉ sao chép sang nơi lưu trữ được bảo vệ. Không đưa tệp lên GitHub. Đây là bản sao ứng dụng, không chứa hệ điều hành, bootloader hoặc Android.
+
+Dịch vụ NVT và Admin khởi động lại. Các bước tự động đang chờ sẽ dừng. Cài lúc không có kịch bản quan trọng đang chạy. Kết quả mong đợi là OK cho 8080, 8445 và 8446, sau đó NVT 2.3.0 OK. Nếu kiểm tra thất bại, giữ lại bản sao và kiểm tra `sudo systemctl status nvt nvt-admin --no-pager`. Trình cài không tự khôi phục toàn bộ hệ thống nếu kiểm tra cuối thất bại.
+
+- Admin → Ngữ cảnh tự động → Điều kiện bổ sung và chuỗi hành động. Chọn tối đa 6 điều kiện trạng thái công tắc theo AND hoặc OR. Kiểm tra điều kiện lúc kích hoạt, bỏ qua nếu kênh điều kiện chưa sẵn sàng. Thêm tối đa 5 bước sau bước đầu, mỗi bước chờ 0–3600 giây. Tạm dừng, sửa, xóa ngữ cảnh hoặc khởi động lại Admin hủy bước chờ. Không tự chạy lại các lệnh đã gửi. Chỉ dùng cho công tắc phù hợp, không dùng làm bộ hẹn giờ an toàn.
+- Dashboard → Cài đặt → Chỉnh trang hiện tại → + Widget → Ngữ cảnh nhanh. Tạo nút riêng trên bố cục, chọn tối đa 6 kênh. Bấm nút rồi xác nhận để gửi lệnh lần lượt. Giữ trang mở cho đến khi hoàn tất. Nút độc lập với lịch tự động của Admin. Lệnh đã gửi không được hoàn tác nếu bước sau lỗi.
+- Widget Trung tâm thông báo hiển thị sự kiện TX3, cảnh báo MQTT, lỗi ghi lịch sử và dung lượng còn dưới 2 GiB. Đây là tiện ích trong Dashboard, không gửi thông báo đẩy.
+
+### Lưu trữ và dự phòng
+
+Chạy `sudo python3 storage_check.py` khi ít người xem camera. Đo đọc trực tiếp tuần tự và ngẫu nhiên 4 KiB ở độ sâu hàng đợi 1 trên ổ Armbian và eMMC nhận diện được. Máy có thể chậm tạm thời. Không ghi vào thiết bị được đo. Không suy luận tốc độ ghi hoặc tuổi thọ từ phép đo này.
+
+Để tạo bản sao ứng dụng khi không nâng cấp, chạy `sudo python3 update_tx3.py --backup-only`. Tại thư mục bản sao, kiểm tra bằng `sudo sha256sum -c SHA256SUMS`. Để dự phòng hỏng thẻ hoặc TX3, giữ một bản ngoài thiết bị. Định kỳ tắt máy đúng cách, tháo thẻ sau khi máy đã tắt và dùng đầu đọc trên máy tính tạo ảnh toàn bộ ổ gồm cả /boot và phân vùng gốc. Thử phục hồi trên thẻ dự phòng cùng dung lượng thực hoặc lớn hơn và kiểm tra khởi động trên TX3 khi đã rút thẻ gốc. Không dùng ảnh Android để khôi phục NVT. Nếu thay box khác, kiểm tra tương thích boot, địa chỉ IP, chứng chỉ và quyền tệp trước khi khôi phục cấu hình.
