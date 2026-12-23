@@ -3,7 +3,7 @@ import asyncio, base64, hashlib, hmac, ipaddress, json, os, re, secrets
 import ssl, subprocess, sys, tempfile, time, uuid
 from pathlib import Path
 from urllib.parse import urlsplit
-from aiohttp import web, ClientSession, ClientTimeout, DummyCookieJar
+from aiohttp import BasicAuth, web, ClientSession, ClientTimeout, DummyCookieJar
 
 ROOT=Path('/opt/nvt')
 STATE=Path('/var/lib/private/nvt')
@@ -351,7 +351,261 @@ async def overview(ip,password):
     s=obj(SESSION) if SESSION.exists() else {}
     return dict(health=h,ipad=s.get('ip'),control=s.get('control'),version=tag(read(LAN)))
 
+# Fixed catalogue. No package name, path or command is accepted from a form.
+CATALOG={
+ 'vnstat':('vnStat','Thống kê lưu lượng mạng',None),
+ 'smartmontools':('SMART','Theo dõi sức khỏe ổ đĩa tương thích',None),
+ 'nodered':('Node-RED','Tạo luồng tự động hóa',1880),
+ 'tailscaled':('Tailscale','Mạng riêng từ xa',None),
+ 'smbd':('Samba','Chia sẻ tệp trong LAN',None),
+ 'go2rtc':('go2rtc','Phân phối video camera',1984),
+ 'grafana-server':('Grafana','Biểu đồ dữ liệu',3000),
+ 'zigbee2mqtt':('Zigbee2MQTT','Kết nối Zigbee',None),
+ 'AdGuardHome':('AdGuard Home','Lọc DNS',None)}
+PACKAGES=('vnstat','smartmontools')
+def addon_units():
+    for name in CATALOG:
+        for verb,cmd in [('auto','enable'),('manual','disable')]:
+            yield name,verb,'/usr/bin/systemctl '+cmd+' '+name+'.service'
+        if name in PACKAGES:
+            yield name,'install','/usr/bin/apt-get -y --no-remove --no-install-recommends install '+name
+            yield name,'update','/usr/bin/apt-get -y --no-remove --only-upgrade install '+name
+            yield name,'remove','/usr/bin/dpkg --remove '+name
+
+def job(name,verb):
+    return 'nvt-tool-'+name+'-'+verb+'.service'
+
+def setup_addons(install):
+    for name,verb,cmd in addon_units():
+        install.write(Path('/etc/systemd/system')/job(name,verb),
+            '[Unit]\nDescription=NVT '+name+' '+verb+'\n[Service]\nType=oneshot\nTimeoutStartSec=infinity\nEnvironment=DEBIAN_FRONTEND=noninteractive\nExecStart='+cmd+'\n',0o644)
+
+def catalogue():
+    rows=[]
+    units={}
+    try:
+        raw=subprocess.run(['systemctl','show','--no-pager','-p',
+            'Id,Names,LoadState,ActiveState,UnitFileState,MemoryCurrent,CPUUsageNSec,ActiveEnterTimestampMonotonic',
+            *[k+'.service' for k in CATALOG]],capture_output=True,text=True,timeout=4)
+        for block in raw.stdout.strip().split('\n\n'):
+            fields=dict(x.split('=',1) for x in block.splitlines() if '=' in x)
+            for alias in [fields.get('Id','')]+fields.get('Names','').split():
+                units[alias]=fields
+    except (OSError,subprocess.TimeoutExpired):
+        pass
+    for name,(title,desc,port) in CATALOG.items():
+        info=units.get(name+'.service',{})
+        available=info.get('LoadState')=='loaded'
+        verbs=['start','stop','restart','manual' if info.get('UnitFileState')=='enabled' else 'auto'] if available else []
+        if name in PACKAGES and (available or info.get('LoadState')=='not-found'):
+            verbs+=['update','remove'] if available else ['install']
+        def metric(k):
+            v=info.get(k,'')
+            return int(v) if v.isdecimal() and int(v)<2**63 else None
+        mem=metric('MemoryCurrent')
+        cpu=metric('CPUUsageNSec')
+        since=metric('ActiveEnterTimestampMonotonic')
+        elapsed=time.monotonic()-(since or 0)/1e6
+        rows.append(dict(id=name,title=title,desc=desc,port=port,ops=verbs,
+            state=info.get('ActiveState') if available else ('missing' if info.get('LoadState')=='not-found' else 'unknown'),
+            auto=info.get('UnitFileState')=='enabled',ram=round(mem/1048576,1) if mem is not None else None,
+            cpu=round(cpu/1e7/elapsed,2) if cpu is not None and since and elapsed>1 and info.get('ActiveState')=='active' else None))
+    return rows
+
+def tool_action(name,verb):
+    if name not in CATALOG or verb not in next(x['ops'] for x in catalogue() if x['id']==name):
+        raise ValueError
+    if verb in ('start','stop','restart'):
+        ctl(verb,name+'.service')
+    else:
+        subprocess.run(['systemctl','start',job(name,verb)],check=True,timeout=1200,stdout=subprocess.DEVNULL)
+
+def channels(state,settings):
+    result={}
+    for d in state['devices']:
+        src=state.get('sources',{}).get(d['platform'],{})
+        fresh=d.get('online') and src.get('ok') and all(0<=state['now']-t<35000 for t in (src.get('time',0),d.get('time',0)))
+        for c in d.get('caps',[]):
+            k=d['platform']+':'+d['id']+'/'+str(c['id'])
+            title=str(d.get('name') or d['id'])+' · '+str(c.get('name') or c['id'])
+            if c.get('type')!='bool' or k in (settings.get('gate'),settings.get('roller')) or re.search(r'cổng|cong\b|cửa|cua\b|khóa|khoá|gate|door|lock|roller',title,re.I):
+                continue
+            result[k]=dict(title=title,ready=bool(fresh),value=c.get('value'),
+                command=dict(platform=d['platform'],deviceId=d['id'],capability=c['id'],gate=False))
+    return result
+
+async def gateway(cookie,path,data=None):
+    h={'X-MQ':'1','Origin':WORKER,'Referer':WORKER+'/','Cookie':cookie,'Content-Type':'text/plain;charset=UTF-8'}
+    async with ClientSession(timeout=ClientTimeout(total=8),cookie_jar=DummyCookieJar()) as client:
+        async with client.request('POST' if data else 'GET',WORKER+path,headers=h,
+                data=json.dumps(data) if data else None,allow_redirects=False) as r:
+            if not 200<=r.status<300:
+                raise ValueError
+            if path!='/command':
+                return await r.json(content_type=None)
+
+async def switches(cookie):
+    prefs=await gateway(cookie,'/prefs',{'action':'read'})
+    return channels(await gateway(cookie,'/state'),prefs.get('settings') or {})
+
+def valid_rule(r):
+    return (isinstance(r,dict) and isinstance(r.get('name'),str) and 1<=len(r['name'].strip())<=60
+        and r.get('when') in ('time','bell','above','below')
+        and isinstance(r.get('at'),str) and bool(re.fullmatch(r'(?:[01][0-9]|2[0-3]):[0-5][0-9]',r['at']))
+        and isinstance(r.get('days'),list) and 1<=len(r['days'])<=7
+        and all(type(v) is int and 0<=v<=6 for v in r['days'])
+        and type(r.get('watts')) is int and 0<=r['watts']<=100000
+        and type(r.get('on')) is bool and isinstance(r.get('target'),str) and 0<len(r['target'])<=300)
+
+def due(r,st,s,now):
+    clock=time.gmtime(now+7*3600)
+    if clock.tm_wday not in r['days']:
+        st.clear()
+        return False
+    kind=r['when']
+    if kind=='time':
+        return time.strftime('%H:%M',clock)==r['at'] and int(r.get('last',0))//60!=int(now)//60
+    if kind=='bell':
+        ring=s.get('ring') or 0
+        return ring>max(r['armed'],r.get('last',0)) and 0<=now-ring<10
+    if s.get('age') is None or not 0<=s['age']<15 or type(s.get('watts')) not in (int,float):
+        st.clear()
+        return False
+    match=s['watts']>r['watts'] if kind=='above' else s['watts']<r['watts']
+    if not match:
+        st.clear()
+        return False
+    st.setdefault('since',now)
+    if now-st['since']>=30 and not st.get('fired') and now-r.get('last',0)>=300:
+        st['fired']=True
+        return True
+    return False
+
+class Scenes:
+    def __init__(self):
+        self.path=ROOT/'scenes.json'
+        self.invalid=False
+        try:
+            self.rules=obj(self.path) if self.path.exists() else {}
+            if not isinstance(self.rules,dict) or not all(valid_rule(r) and r.get('id')==i and type(r.get('enabled')) is bool for i,r in self.rules.items()):
+                raise ValueError
+        except (OSError,ValueError):
+            self.invalid=True
+            self.rules={}
+        self.memory={}
+        self.lock=asyncio.Lock()
+        self.error=''
+        self.job=None
+        self.message=''
+
+    def save(self,rules):
+        if self.invalid:
+            raise ValueError
+        payload=json.dumps(rules,ensure_ascii=False).encode()
+        if len(payload)>100000:
+            raise ValueError
+        write(self.path,payload)
+        self.rules=rules
+
+    async def manage(self,d):
+        async with self.lock:
+            op=d['op']
+            if op=='devices':
+                choices=await switches(obj(SESSION)['cookie'])
+                return dict(options={k:v['title'] for k,v in choices.items()})
+            rules=self.rules.copy()
+            i=d.get('id','')
+            if op=='save':
+                r=d['rule']
+                if not valid_rule(r) or (i and i not in rules) or (not i and len(rules)>=32):
+                    raise ValueError
+                i=i or uuid.uuid4().hex
+                rules[i]={k:r[k] for k in ('name','when','at','watts','target','on','days')}
+                rules[i].update(enabled=False,id=i)
+            elif op=='delete':
+                del rules[i]
+            elif op=='toggle':
+                r=rules[i]
+                if d.get('enabled') is not (not r['enabled']):
+                    raise ValueError
+                if not r['enabled']:
+                    cookie=obj(SESSION)['cookie']
+                    option=(await switches(cookie))[r['target']]
+                    if not option['ready'] or cookie!=obj(SESSION)['cookie']:
+                        raise ValueError
+                    rules[i]=dict(r,enabled=True,armed=time.time(),account=hashlib.sha256(cookie.encode()).hexdigest(),label=option['title'])
+                else:
+                    rules[i]=dict(r,enabled=False)
+            else:
+                raise ValueError
+            self.save(rules)
+            self.memory.pop(i,None)
+            return self.view()
+
+    def view(self):
+        return dict(rules=[{k:v for k,v in r.items() if k!='account'} for r in self.rules.values()],
+            warning="Kiểm tra /opt/nvt/scenes.json" if self.invalid else self.error,toolMessage=self.message)
+
+    async def tick(self,ip,password):
+        active=[r for r in self.rules.values() if r['enabled']]
+        if not active:
+            self.error=''
+            return
+        self.error=''
+        s={}
+        if any(r['when']!='time' for r in active):
+            try:
+                async with ClientSession(timeout=ClientTimeout(total=3)) as client:
+                    async with client.get('http://'+ip+':8080/api/status',auth=BasicAuth('admin',password),allow_redirects=False) as resp:
+                        s=await resp.json(content_type=None)
+                        if resp.status!=200 or 'ring' not in s:
+                            raise ValueError
+                self.error=''
+            except Exception:
+                self.error='Không đọc được chuông hoặc công suất'
+                s={}
+        for r in active:
+            i=r['id']
+            async with self.lock:
+                if self.rules.get(i)!=r or not due(r,self.memory.setdefault(i,{}),s,time.time()):
+                    continue
+                r=dict(r,last=int(time.time()),result='Đang kiểm tra')
+                self.save({**self.rules,i:r})
+                try:
+                    cookie=obj(SESSION)['cookie']
+                    if hashlib.sha256(cookie.encode()).hexdigest()!=r['account']:
+                        raise ValueError
+                    ch=(await switches(cookie))[r['target']]
+                    if not ch['ready'] or ch['title']!=r['label'] or obj(SESSION)['cookie']!=cookie:
+                        raise ValueError
+                    if ch['value'] is r['on']:
+                        result='Đã đúng trạng thái'
+                    else:
+                        await gateway(cookie,'/command',dict(ch['command'],value=r['on']))
+                        result='Đã gửi lệnh'
+                except Exception:
+                    result='Chưa xác nhận · kiểm tra Gateway và kênh'
+                self.save({**self.rules,i:dict(r,result=result)})
+
+    async def loop(self,ip,get_password):
+        while True:
+            try:
+                await self.tick(ip,get_password())
+            except Exception:
+                self.error='Lỗi xử lý ngữ cảnh'
+            await asyncio.sleep(3)
+
+    async def tool(self,name,verb):
+        self.message='Đang xử lý '+CATALOG[name][0]
+        try:
+            await asyncio.to_thread(tool_action,name,verb)
+            self.message='Đã xử lý '+CATALOG[name][0]
+        except Exception:
+            self.message='Kiểm tra trạng thái và nhật ký systemd của '+CATALOG[name][0]
+
+
 def app(ip,password,secret):
+    scenes=Scenes()
     site=web.Application(client_max_size=100000)
     host=ip+':8445'
     lock=asyncio.Lock()
@@ -379,9 +633,12 @@ def app(ip,password,secret):
                 await asyncio.sleep(60 if prev else 120)
         task=asyncio.create_task(sample())
         await ready.wait()
+        engine=asyncio.create_task(scenes.loop(ip,lambda:password))
         try:
             yield
         finally:
+            engine.cancel()
+            await asyncio.gather(engine,return_exceptions=True)
             task.cancel()
             await asyncio.gather(task,return_exceptions=True)
     site.cleanup_ctx.append(lifetime)
@@ -417,6 +674,18 @@ def app(ip,password,secret):
                 return reply(401,error='Sai mật khẩu quản trị.')
             action=d.get('action')
             try:
+                if action=='scene':
+                    try:
+                        return reply(**await scenes.manage(d))
+                    except Exception:
+                        return reply(400,error='Kiểm tra phiên Gateway, kênh đang online và thông tin ngữ cảnh. Làm mới nếu đã sửa ở máy khác.')
+                if action=='tool':
+                    if scenes.job and not scenes.job.done():
+                        return reply(409,error='Đang xử lý tiện ích khác.')
+                    if d['id'] not in CATALOG or d['op'] not in ('install','update','remove','start','stop','restart','manual','auto'):
+                        raise ValueError
+                    scenes.job=asyncio.create_task(scenes.tool(d['id'],d['op']))
+                    return reply(queued=True)
                 if action=='passwd':
                     kind=d.get('kind')
                     try:
@@ -435,7 +704,7 @@ def app(ip,password,secret):
                         ticket=secrets.token_urlsafe(32)
                         tickets[ticket]=now+310
                     cfg=obj(SESSION) if SESSION.exists() else {}
-                    return reply(**await overview(ip,password),services=await asyncio.to_thread(service_status),
+                    return reply(**await overview(ip,password),**scenes.view(),tools=await asyncio.to_thread(catalogue),services=await asyncio.to_thread(service_status),
                         history=history,archives=archives(),archiveError=health['error'],ticket=ticket,
                         ids=cfg.get('ids',[]),cameras=list(cameras()),caller=req.remote,
                         clients=cfg.get('clients',{}),paired=bool(cfg.get('cookie')))
@@ -531,7 +800,11 @@ a{color:#88ead8;display:inline-block;margin:0 16px 6px 0}button:hover{filter:bri
 #aclRows .remove{color:#ffbda8;background:#492e38}
 #aclRows span{min-width:120px}#aclEntry{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
 #aclEntry input,#aclEntry select{flex:1;min-width:150px;width:auto}
-</style><small>NVT HOME SERVER &nbsp; / &nbsp; TX3 MINI &nbsp; / &nbsp; ADMIN 1.1.4</small><h1>Quản trị máy chủ</h1>
+.form115{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,290px),1fr));gap:12px;margin-top:14px}
+#days115{display:flex;flex-wrap:wrap;gap:12px;margin-top:16px}#days115 input{width:auto}
+.card115{background:#091c2b;border:1px solid #284758;border-radius:14px;padding:14px;margin:6px 0;overflow-wrap:anywhere}
+.card115 button{font-size:14px;padding:10px}.card115 a,summary{cursor:pointer;color:#78e7d2}
+</style><small>NVT HOME SERVER &nbsp; / &nbsp; TX3 MINI &nbsp; / &nbsp; ADMIN 1.1.5</small><h1>Quản trị máy chủ</h1>
 <section id="login"><label>Mật khẩu quản trị HTTPS<input id="pw" type="password" autocomplete="current-password"></label><button id="enter">Đăng nhập</button></section>
 <div id="note" role="status"></div>
 <main id="panel" hidden>
@@ -539,6 +812,23 @@ a{color:#88ead8;display:inline-block;margin:0 16px 6px 0}button:hover{filter:bri
 <button id="refresh">Làm mới</button><button class="alt" id="exit">Đăng xuất</button></section>
 <section><h2>Dịch vụ</h2><p>Chọn dịch vụ cần khởi động lại. Kết nối liên quan sẽ gián đoạn ngắn.</p>
 <div id="services"></div></section>
+<section class="wide"><h2>Ngữ cảnh tự động</h2>
+<p>TX3 chạy theo giờ Việt Nam kể cả khi đóng trình duyệt. Mỗi ngữ cảnh điều khiển một kênh qua Gateway. Chỉ chọn công tắc an toàn để chạy tự động.</p>
+<div id="sceneRows"></div><p id="sceneErr"></p>
+<details id="builder"><summary>Thêm hoặc sửa ngữ cảnh</summary>
+<div class="form115">
+<label>Tên ngữ cảnh<input id="sceneName" maxlength="60" placeholder="Bật đèn sân buổi tối"></label>
+<label>Khi<select id="trigger"><option value="time">Hằng ngày lúc</option><option value="bell">Có người bấm chuông</option><option value="above">Công suất mặt trời trên</option><option value="below">Công suất mặt trời dưới</option></select></label>
+<label id="clockBox">Giờ Việt Nam<input type="time" id="clock115" value="18:00"></label>
+<label hidden id="powerBox">Công suất (W)<input type="number" id="power115" min="0" max="100000" value="500"></label>
+<label>Kênh thiết bị<select id="target115"></select></label>
+<label>Thao tác<select id="on115"><option value="1">Bật</option><option value="0">Tắt</option></select></label>
+</div>
+<div id="days115" aria-label="Ngày áp dụng"></div><p>Chọn Tải thiết bị để lấy kênh từ Gateway. Ngưỡng tính theo tổng công suất MPPT, không phải điện dư. Điều kiện phải duy trì 30 giây. Lưu xong cần kích hoạt riêng.</p>
+<button id="fetch115" class="alt">Tải thiết bị</button><button id="save115">Lưu ngữ cảnh</button><button class="alt" id="reset115">Hủy</button></details></section>
+<section class="wide"><h2>Kho tiện ích NVT</h2>
+<p>vnStat và SMART dùng gói hệ điều hành. Các tiện ích cài riêng cần dịch vụ systemd tương ứng. CPU hiển thị trung bình từ khi khởi động dịch vụ. Đường dẫn web dùng cổng mặc định.</p>
+<b id="toolNote"></b><div class="form115" id="store115"></div></section>
 <section class="wide"><h2>Quyền truy cập Dashboard</h2>
 <p id="who"></p><div id="aclRows"></div>
 <p>Chỉ thêm IP của thiết bị tin cậy. Nên đặt IP cố định trên router. Quyền này áp dụng cho Gateway và MQ Solar trên Dashboard LAN.</p>
@@ -577,6 +867,73 @@ a{color:#88ead8;display:inline-block;margin:0 16px 6px 0}button:hover{filter:bri
 </main><script nonce="NONCE">
 function el(id){return document.getElementById(id)}
 var password='',sha='',expiry,busy=false
+var edit115='',options115={},verbs115={install:'Cài đặt',remove:'Gỡ gói',update:'Cập nhật',start:'Chạy',stop:'Dừng',restart:'Khởi động lại',manual:'Tắt tự khởi động',auto:'Tự khởi động'};
+function add115(parent,tag,text,click){
+ var n=document.createElement(tag);n.textContent=text;
+ if(click){n.onclick=click;n.className='alt'}
+ parent.appendChild(n);return n
+}
+var weekdays=['T2','T3','T4','T5','T6','T7','CN'];
+weekdays.forEach(function(day,i){
+ var label=add115(el('days115'),'label',''),input=add115(label,'input','');
+ input.type='checkbox';input.id='day115'+i;input.checked=true;add115(label,'span',day)
+});
+function pick115(key){
+ var sel=el('target115');sel.textContent='';sel.add(new Option('Chọn kênh',''));
+ Object.keys(options115).forEach(function(k){sel.add(new Option(options115[k],k))});
+ sel.value=key||''
+}
+el('trigger').onchange=function(){
+ el('clockBox').hidden=this.value!=='time';el('powerBox').hidden=['above','below'].indexOf(this.value)<0
+};
+function editScene(r){
+ weekdays.forEach(function(day,i){el('day115'+i).checked=!r.days||r.days.indexOf(i)>=0});
+ edit115=r.id||'';el('sceneName').value=r.name||'';el('trigger').value=r.when||'time';el('trigger').onchange();
+ el('clock115').value=r.at||'18:00';el('power115').value=r.watts==null?500:r.watts;el('on115').value=r.on===false?'0':'1';
+ if(r.target&&!options115[r.target])options115[r.target]=r.label||r.target;
+ pick115(r.target);el('builder').open=!!r.id;el('save115').textContent=r.id?'Lưu thay đổi':'Lưu ngữ cảnh'
+}
+el('reset115').onclick=function(){editScene({})};
+el('fetch115').onclick=function(){run('scene',{op:'devices'})};
+el('save115').onclick=function(){
+ var target=el('target115').value,name=el('sceneName').value.trim(),when=el('trigger').value;
+ var days=[];weekdays.forEach(function(day,i){if(el('day115'+i).checked)days.push(i)});
+ if(!days.length){el('note').textContent='Chọn ít nhất một ngày.';return}
+ if(!target||!name){el('note').textContent='Nhập tên và chọn kênh thiết bị.';return}
+ run('scene',{id:edit115,op:'save',rule:{days:days,target:target,name:name,when:when,at:when==='time'?el('clock115').value:'18:00',watts:when==='above'||when==='below'?parseInt(el('power115').value,10):0,on:el('on115').value==='1'}})
+};
+function show115(d){
+ if(d.options){options115=d.options;pick115(el('target115').value);return}
+ if(d.rules){
+ el('sceneErr').textContent=d.warning||'';var box=el('sceneRows');box.textContent='';
+ if(!d.rules.length)add115(box,'p','Chưa có ngữ cảnh. Mở mục bên dưới để tạo.');
+ d.rules.forEach(function(r){
+ var row=add115(box,'div','');row.className='card115';
+ var trigger={time:r.at,bell:'Chuông cửa',above:'Trên '+r.watts+' W',below:'Dưới '+r.watts+' W'}[r.when];
+ add115(row,'b',r.name+' · '+(r.enabled?'Đang bật':'Đã tắt'));
+ var summary=(r.days.length===7?'Hằng ngày':r.days.map(function(i){return weekdays[i]}).join(', '))+' · '+trigger+' → '+(r.on?'Bật ':'Tắt ')+(r.label||options115[r.target]||r.target);
+ add115(row,'p',summary);
+ if(r.last)add115(row,'p',new Date(r.last*1000).toLocaleString()+' · '+r.result);
+ add115(row,'button',r.enabled?'Tạm dừng':'Kích hoạt',function(){if(r.enabled||confirm('Kích hoạt '+summary+'? Chỉ dùng cho thiết bị an toàn.'))run('scene',{op:'toggle',id:r.id,enabled:!r.enabled})});
+ add115(row,'button','Sửa',function(){editScene(r);el('sceneName').focus()});
+ add115(row,'button','Xóa',function(){if(confirm('Xóa '+r.name+'?'))run('scene',{op:'delete',id:r.id})})
+ });
+ el('toolNote').textContent=d.toolMessage||''
+ }
+ if(!d.tools)return;
+ var store=el('store115');store.textContent='';
+ d.tools.forEach(function(t){
+ var row=add115(store,'div','');row.className='card115';
+ add115(row,'b',t.title);
+ var state={active:'Đang chạy',failed:'Lỗi',inactive:'Đang dừng',unknown:'Chưa đọc được',missing:t.ops.length?'Chưa cài':'Cần cài riêng'}[t.state]||t.state;
+ add115(row,'p',t.desc+' · '+state+(t.auto?' · Tự khởi động':'')+(t.ram==null?'':' · '+t.ram+' MiB')+(t.cpu==null?'':' · CPU '+t.cpu+'%'));
+ t.ops.forEach(function(op){
+ if((op==='start'&&t.state==='active')||(['stop','restart'].indexOf(op)>=0&&t.state!=='active'))return;
+ add115(row,'button',verbs115[op],function(){if(confirm(verbs115[op]+' '+t.title+' trên TX3?'))run('tool',{id:t.id,op:op})})
+ });
+ if(t.port&&t.state==='active'){var link=add115(row,'a','Mở ↗');link.href='http://'+location.hostname+':'+t.port+'/';link.target='_blank';link.rel='noopener noreferrer'}
+ })
+}
 function clearPass(){el('currentPass').value=el('newPass').value=el('confirmPass').value=''}
 el('kind').onchange=function(){
  clearPass();
@@ -587,8 +944,8 @@ el('changePass').onclick=function(){
  if(!el('currentPass').value){el('note').textContent='Nhập lại mật khẩu Admin hiện tại.';return}
  run('passwd',{kind:el('kind').value,password:el('currentPass').value,new:el('newPass').value,confirm:el('confirmPass').value})
 };
-function logout(){clearPass();el('aclRows').textContent='';el('addr').value='';el('role').value='view';ticket='';loaded=false;['source','gw','mq','ids','ipad'].forEach(function(k){el(k).value=''}) ;password='';sha='';el('pw').value=el('pass').value=el('file').value='';el('panel').hidden=true;el('login').hidden=false;el('note').textContent='';el('update').hidden=true;clearTimeout(expiry)}
-function draw(d){
+function logout(){options115={};editScene({});el('sceneRows').textContent=el('store115').textContent='';clearPass();el('aclRows').textContent='';el('addr').value='';el('role').value='view';ticket='';loaded=false;['source','gw','mq','ids','ipad'].forEach(function(k){el(k).value=''}) ;password='';sha='';el('pw').value=el('pass').value=el('file').value='';el('panel').hidden=true;el('login').hidden=false;el('note').textContent='';el('update').hidden=true;clearTimeout(expiry)}
+function draw(d){show115(d);
  refreshView(d);el('stamp').textContent='Mẫu mỗi phút · Lưu trong RAM · Làm mới 15 giây · '+new Date().toLocaleTimeString();var h=d.health,c=h.camera||{};
  el('panel').hidden=false;el('login').hidden=true;el('pw').value='';
  el('ver').textContent='LAN v'+d.version;
@@ -610,6 +967,8 @@ async function run(action,extra,auto){
  var a=document.createElement('a');a.href=URL.createObjectURL(await r.blob());a.download='TX3-'+Date.now()+'.nvt';document.body.appendChild(a);a.click();a.remove();setTimeout(function(){URL.revokeObjectURL(a.href)},60000)
  }else{
  var d=await r.json();
+ if(action==='tool'){el('toolNote').textContent=el('note').textContent='Đã tiếp nhận. Trạng thái cập nhật sau 15 giây.';return}
+ if(action==='scene'){if(extra.op==='save'||extra.op==='delete')editScene({});show115(d);el('note').textContent=d.options?'Đã tải '+Object.keys(d.options).length+' kênh.':extra.op==='save'?'Đã lưu ở trạng thái tắt.':'Đã cập nhật ngữ cảnh.';return}
  if(action==='passwd'&&d.done){logout();el('note').textContent='Đã đổi mật khẩu. Vui lòng đăng nhập lại.';return}
  if(action==='status')draw(d);
  if(action==='access'){renderClients(d.clients);el('addr').value='';el('role').value='view'}
@@ -784,6 +1143,7 @@ def setup(identifier):
         sys.exit('Cần Dashboard LAN từ v1.1.4')
     lan.install_lan(identifier)
     install.write(ROOT/'admin.py',Path(__file__).read_bytes(),0o600)
+    setup_addons(install)
     install.write(UNIT,SERVICE,0o644)
     ctl('daemon-reload')
     ctl('enable','nvt-admin.service')
