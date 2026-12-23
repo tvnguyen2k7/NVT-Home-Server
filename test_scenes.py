@@ -68,3 +68,43 @@ class TestScenes(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(engine.view()['warning'])
         with self.assertRaises(ValueError):
             engine.save({})
+
+    async def test_delayed_steps(self):
+        import asyncio
+        engine=a.Scenes()
+        rule=dict(self.r,extra=[dict(target='x:1/a',on=False,delay=0)],
+                  guards=[dict(target='x:1/a',on=False)],match='all')
+        out=await engine.manage(dict(op='save',rule=rule))
+        i=out['rules'][0]['id']
+        off=a.channels(self.state,{})
+        on={'x:1/a':dict(off['x:1/a'],value=True)}
+        with patch.object(a,'gateway',new_callable=AsyncMock) as send,patch.object(a,'switches',side_effect=[off,off,on]):
+            await engine.manage(dict(op='toggle',id=i,enabled=True))
+            await engine.tick('home','stub')
+            await asyncio.wait_for(engine.running[i],1)
+            self.assertEqual([call.args[2]['value'] for call in send.await_args_list],[True,False])
+            self.assertIn('2 bước',engine.rules[i]['result'])
+
+    async def test_disable_cancels_wait(self):
+        import asyncio
+        engine=a.Scenes()
+        rule=dict(self.r,extra=[dict(target='x:1/a',on=False,delay=60)])
+        out=await engine.manage(dict(op='save',rule=rule))
+        i=out['rules'][0]['id']
+        with patch.object(a,'gateway',new_callable=AsyncMock) as send,patch.object(a,'switches',return_value=a.channels(self.state,{})):
+            await engine.manage(dict(op='toggle',id=i,enabled=True))
+            await engine.tick('home','stub')
+            task=engine.running[i]
+            await engine.manage(dict(op='toggle',id=i,enabled=False))
+            await asyncio.sleep(0)
+            self.assertTrue(task.cancelled())
+            self.assertEqual(send.await_count,1)
+
+    def test_conditions(self):
+        ch=a.channels(self.state,{})
+        r=dict(self.r,labels={'x:1/a':'Đèn · a'},guards=[dict(target='x:1/a',on=x) for x in (True,False)],match='any')
+        self.assertTrue(a.guards_ok(r,ch))
+        self.assertFalse(a.guards_ok(dict(r,match='all'),ch))
+        ch['x:1/a']['ready']=False
+        self.assertFalse(a.guards_ok(r,ch))
+        self.assertFalse(a.valid_rule(dict(r,extra=[dict(target='x',on=True,delay=-1)])))
