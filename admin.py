@@ -30,7 +30,7 @@ PrivateDevices=yes
 ProtectHome=yes
 ProtectSystem=strict
 ReadWritePaths=/opt/nvt /var/lib/private/nvt
-ReadOnlyPaths=/opt/nvt/admin.py /opt/nvt/admin.auth /opt/nvt/nvt.json /opt/nvt/dashboard.key
+ReadOnlyPaths=/opt/nvt/admin.py /opt/nvt/dashboard.key
 ProtectKernelTunables=yes
 ProtectControlGroups=yes
 CapabilityBoundingSet=CAP_DAC_OVERRIDE CAP_CHOWN
@@ -386,7 +386,7 @@ def app(ip,password,secret):
             await asyncio.gather(task,return_exceptions=True)
     site.cleanup_ctx.append(lifetime)
     async def handle(req):
-        nonlocal candidate
+        nonlocal candidate,secret,password
         if req.host!=host:
             raise web.HTTPForbidden()
         if req.method=='GET':
@@ -417,6 +417,18 @@ def app(ip,password,secret):
                 return reply(401,error='Sai mật khẩu quản trị.')
             action=d.get('action')
             try:
+                if action=='passwd':
+                    kind=d.get('kind')
+                    try:
+                        result=await asyncio.to_thread(apply_password,kind,d.get('new'),d.get('confirm'),True)
+                    except PasswordError as err:
+                        return reply(400,error=str(err))
+                    if kind=='admin':
+                        secret=result
+                    else:
+                        password=d['new']
+                    tickets.clear()
+                    return reply(done=True)
                 if action=='status':
                     ticket=d.get('ticket')
                     if ticket not in tickets or not ticket:
@@ -519,7 +531,7 @@ a{color:#88ead8;display:inline-block;margin:0 16px 6px 0}button:hover{filter:bri
 #aclRows .remove{color:#ffbda8;background:#492e38}
 #aclRows span{min-width:120px}#aclEntry{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
 #aclEntry input,#aclEntry select{flex:1;min-width:150px;width:auto}
-</style><small>NVT HOME SERVER &nbsp; / &nbsp; TX3 MINI &nbsp; / &nbsp; ADMIN 1.1.3</small><h1>Quản trị máy chủ</h1>
+</style><small>NVT HOME SERVER &nbsp; / &nbsp; TX3 MINI &nbsp; / &nbsp; ADMIN 1.1.4</small><h1>Quản trị máy chủ</h1>
 <section id="login"><label>Mật khẩu quản trị HTTPS<input id="pw" type="password" autocomplete="current-password"></label><button id="enter">Đăng nhập</button></section>
 <div id="note" role="status"></div>
 <main id="panel" hidden>
@@ -555,10 +567,27 @@ a{color:#88ead8;display:inline-block;margin:0 16px 6px 0}button:hover{filter:bri
 <section><h2>Cập nhật ứng dụng NVT</h2><p id="info">Kiểm tra GitHub · Cập nhật Dashboard LAN, máy chủ, Dashboard HTTPS và ảnh MQ. Quản trị và hệ điều hành cập nhật riêng.</p>
 <button id="check">Kiểm tra GitHub</button><button id="update" hidden>Cài phiên bản mới</button>
 <h2 style="margin-top:22px">Nhật ký trong RAM</h2><div id="events"></div></section>
+<section><h2>Đổi mật khẩu</h2>
+<label>Tài khoản<select id="kind"><option value="admin">Quản trị HTTPS</option><option value="web">Dashboard và luồng camera NVT</option></select></label>
+<p id="rules"></p>
+<label>Mật khẩu Admin hiện tại<input id="currentPass" type="password" autocomplete="current-password" maxlength="128"></label>
+<label>Mật khẩu mới<input id="newPass" type="password" autocomplete="new-password" maxlength="128"></label>
+<label>Nhập lại mật khẩu mới<input id="confirmPass" type="password" autocomplete="new-password" maxlength="128"></label>
+<button id="changePass">Đổi mật khẩu</button></section>
 </main><script nonce="NONCE">
 function el(id){return document.getElementById(id)}
 var password='',sha='',expiry,busy=false
-function logout(){el('aclRows').textContent='';el('addr').value='';el('role').value='view';ticket='';loaded=false;['source','gw','mq','ids','ipad'].forEach(function(k){el(k).value=''}) ;password='';sha='';el('pw').value=el('pass').value=el('file').value='';el('panel').hidden=true;el('login').hidden=false;el('note').textContent='';el('update').hidden=true;clearTimeout(expiry)}
+function clearPass(){el('currentPass').value=el('newPass').value=el('confirmPass').value=''}
+el('kind').onchange=function(){
+ clearPass();
+ el('rules').textContent=this.value==='admin'?'8–128 ký tự ASCII, có thể dùng dấu câu. Đổi xong cần đăng nhập lại.':'8–96 chữ cái không dấu hoặc chữ số. Dashboard và camera sẽ gián đoạn vài giây. Mật khẩu EZVIZ giữ nguyên.'
+};
+el('kind').onchange();
+el('changePass').onclick=function(){
+ if(!el('currentPass').value){el('note').textContent='Nhập lại mật khẩu Admin hiện tại.';return}
+ run('passwd',{kind:el('kind').value,password:el('currentPass').value,new:el('newPass').value,confirm:el('confirmPass').value})
+};
+function logout(){clearPass();el('aclRows').textContent='';el('addr').value='';el('role').value='view';ticket='';loaded=false;['source','gw','mq','ids','ipad'].forEach(function(k){el(k).value=''}) ;password='';sha='';el('pw').value=el('pass').value=el('file').value='';el('panel').hidden=true;el('login').hidden=false;el('note').textContent='';el('update').hidden=true;clearTimeout(expiry)}
 function draw(d){
  refreshView(d);el('stamp').textContent='Mẫu mỗi phút · Lưu trong RAM · Làm mới 15 giây · '+new Date().toLocaleTimeString();var h=d.health,c=h.camera||{};
  el('panel').hidden=false;el('login').hidden=true;el('pw').value='';
@@ -581,6 +610,7 @@ async function run(action,extra,auto){
  var a=document.createElement('a');a.href=URL.createObjectURL(await r.blob());a.download='TX3-'+Date.now()+'.nvt';document.body.appendChild(a);a.click();a.remove();setTimeout(function(){URL.revokeObjectURL(a.href)},60000)
  }else{
  var d=await r.json();
+ if(action==='passwd'&&d.done){logout();el('note').textContent='Đã đổi mật khẩu. Vui lòng đăng nhập lại.';return}
  if(action==='status')draw(d);
  if(action==='access'){renderClients(d.clients);el('addr').value='';el('role').value='view'}
  if(d.done&&['configure','local','restore'].indexOf(action)>=0)loaded=false;
@@ -589,7 +619,7 @@ async function run(action,extra,auto){
  }
  if(!auto)el('note').textContent=action==='access'?'Đã lưu quyền. Tải lại Dashboard trên thiết bị vừa cấp quyền.':action==='status'?'Dữ liệu lúc '+new Date().toLocaleTimeString():'Đã hoàn tất. Nhấn Làm mới để xem trạng thái.'
  }catch(e){el('note').textContent=e.message}
- finally{busy=false;if(!auto){if(action==='configure'){el('gw').value=el('mq').value=''}if(action==='camera')el('source').value='';if(action==='backup'||action==='restore')el('pass').value='';expiryAt=Date.now()+300000;expiry=setTimeout(logout,300000)}}
+ finally{busy=false;if(action==='passwd')clearPass();if(!auto){if(action==='configure'){el('gw').value=el('mq').value=''}if(action==='camera')el('source').value='';if(action==='backup'||action==='restore')el('pass').value='';expiryAt=Date.now()+300000;expiry=setTimeout(logout,300000)}}
 }
 el('enter').onclick=el('refresh').onclick=function(){run('status')};
 el('pw').onkeydown=function(e){if(e.key==='Enter')run('status')};
@@ -672,8 +702,6 @@ setInterval(function(){if(password&&ticket&&!busy&&!document.hidden&&Date.now()<
 
 def change_password(kind):
     import lan
-    cfg=obj(ROOT/'nvt.json')
-    old=read(AUTH)
     if kind=='admin':
         prompt='Mật khẩu Admin mới (8–128 ký tự ASCII): '
     elif kind=='web':
@@ -681,12 +709,27 @@ def change_password(kind):
     else:
         sys.exit('Chọn admin hoặc web.')
     pw=lan.masked_token(prompt)
+    try:
+        apply_password(kind,pw,lan.masked_token('Nhập lại mật khẩu mới: '))
+    except PasswordError as err:
+        sys.exit(str(err))
+    print('Đã đổi mật khẩu. Đăng nhập lại trên các thiết bị liên quan.')
+
+
+class PasswordError(ValueError):
+    pass
+
+def apply_password(kind,pw,confirmation,online=False):
+    if kind not in ('admin','web') or not isinstance(pw,str) or not re.fullmatch('[ -~]{8,128}',pw):
+        raise PasswordError('Cần 8–128 ký tự ASCII in được.')
+    cfg=obj(ROOT/'nvt.json')
+    old=read(AUTH)
     if kind=='web' and not re.fullmatch('[A-Za-z0-9]{8,96}',pw):
-        sys.exit('Cần 8–96 chữ hoặc số ASCII.')
+        raise PasswordError('Cần 8–96 chữ hoặc số ASCII.')
     if not 8<=len(pw)<=128 or not pw.strip() or pw==cfg['password'] or hmac.compare_digest(key(pw,old[:16]),old[16:]):
-        sys.exit('Cần mật khẩu mới khác hai mật khẩu đang dùng, từ 8 ký tự.')
-    if pw!=lan.masked_token('Nhập lại mật khẩu mới: '):
-        sys.exit('Hai lần nhập không khớp.')
+        raise PasswordError('Cần mật khẩu mới khác hai mật khẩu đang dùng, từ 8 ký tự.')
+    if pw!=confirmation:
+        raise PasswordError('Hai lần nhập không khớp.')
     if kind=='admin':
         salt=os.urandom(16)
         changes={AUTH:salt+key(pw,salt)}
@@ -695,16 +738,20 @@ def change_password(kind):
         cam=obj(CAM)
         users=[u for u in cam['authInternalUsers'] if u.get('user')=='admin']
         if len(users)!=1 or users[0].get('pass')!=cfg['password']:
-            sys.exit('Cần kiểm tra cấu hình tài khoản camera trước khi đổi.')
+            raise PasswordError('Cần kiểm tra cấu hình tài khoản camera trước khi đổi.')
         users[0]['pass']=cfg['password']=pw
         changes={ROOT/'nvt.json':json.dumps(cfg).encode(),CAM:json.dumps(cam).encode()}
         units=['nvt-camera.service','nvt.service','nvt-dashboard.service','nvt-admin.service']
         if Path('/etc/systemd/system/nvt-ipad.service').exists():
             units.append('nvt-ipad.service')
+    if online:
+        units.remove('nvt-admin.service')
     before={p:read(p) for p in changes}
     try:
         for path,data in changes.items():
             write(path,data)
+        if not units:
+            return changes[AUTH]
         ctl('restart',*units)
         time.sleep(4)
         for unit in units:
@@ -712,10 +759,9 @@ def change_password(kind):
     except BaseException:
         for path,data in before.items():
             write(path,data)
-        ctl('restart',*units)
+        if units:
+            ctl('restart',*units)
         raise
-    print('Đã đổi mật khẩu. Đăng nhập lại trên các thiết bị liên quan.')
-
 
 def setup(identifier):
     import install,lan
@@ -734,8 +780,8 @@ def setup(identifier):
             sys.exit('Cần mật khẩu riêng, đủ dài và nhập trùng khớp.')
         salt=os.urandom(16)
         write(AUTH,salt+key(pw,salt))
-    if version(read(Path(__file__).with_name('lan.py'))) < (1,1,3):
-        sys.exit('Cần Dashboard LAN từ v1.1.3')
+    if version(read(Path(__file__).with_name('lan.py'))) < (1,1,4):
+        sys.exit('Cần Dashboard LAN từ v1.1.4')
     lan.install_lan(identifier)
     install.write(ROOT/'admin.py',Path(__file__).read_bytes(),0o600)
     install.write(UNIT,SERVICE,0o644)
