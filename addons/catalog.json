@@ -1,0 +1,18 @@
+[
+  {
+    "id": "uptime-kuma",
+    "title": "Uptime Kuma",
+    "image": "louislam/uptime-kuma:2",
+    "port": 3101,
+    "target": 3001,
+    "data": "/app/data"
+  },
+  {
+    "id": "it-tools",
+    "title": "IT Tools",
+    "image": "corentinth/it-tools:latest",
+    "port": 8182,
+    "target": 80,
+    "data": ""
+  }
+]
