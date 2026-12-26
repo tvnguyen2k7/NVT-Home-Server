@@ -96,7 +96,9 @@ Nút Về Dashboard có hai lựa chọn như LAN:
   bộ nhớ TX3**, xác minh UID @admin, không chuyển cookie LAN ra Internet.
   Phiên Dashboard phụ thuộc phiên Remote Admin và hết hạn cùng phiên đó.
   Dashboard từ xa **chỉnh sửa bố cục @admin** và tự lưu trực tiếp vào hồ sơ
-  UI3 trên TX3, cùng dữ liệu với LAN theo từng loại màn hình (phone, tablet,
+  UI3 trên TX3. Nút Chỉnh bố cục, Quản lý tab và Giao diện gọi trực tiếp
+  trình chỉnh sửa của Dashboard TX3, không phụ thuộc menu Admin LAN.
+  Dữ liệu chung với LAN theo từng loại màn hình (phone, tablet,
   desktop, wall). Có thể sao chép bố cục từ tài khoản khác nếu TX3 đã có
   tính năng Admin Layout Copy. Nếu revision thay đổi đồng thời, TX3 trả 409
   để tránh ghi đè; tải lại trước khi chỉnh tiếp. Solar, BMS widget, thông số

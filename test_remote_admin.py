@@ -2,6 +2,9 @@ import base64
 import hmac
 import json
 import pathlib
+import re
+import shutil
+import subprocess
 import tempfile
 import time
 import unittest
@@ -57,7 +60,7 @@ class RemoteAdmin(unittest.IsolatedAsyncioTestCase):
             if path=='/me':
                 return 200,{'Content-Type':'application/json'},json.dumps({'uid':'0'*32}).encode()
             if path=='/':
-                model={'name':'@admin','uid':'0'*32,'edit':True,'camera':True,'wall':True,'saved':self.profile}
+                model={'name':'@admin','uid':'0'*32,'edit':True,'scope':'all','camera':True,'wall':True,'saved':self.profile}
                 return 200,{'Content-Type':'text/html'},b'<html><header></header><script>var person22='+json.dumps(model).encode()+b';</script></html>'
             if path in ('/mq-day.png','/mq-night.png'):
                 return 200,{'Content-Type':'image/png'},b'\x89PNG\r\n\x1a\nfixture'
@@ -139,8 +142,15 @@ class RemoteAdmin(unittest.IsolatedAsyncioTestCase):
         body=await r.text()
         self.assertIn('"edit": true',body)
         self.assertIn('"camera": false',body)
+        self.assertIn('"scope": "all"',body)
+        self.assertIn('id="remoteDesign33"',body)
+        self.assertIn('id="remoteTabs33"',body)
+        self.assertIn('id="remoteSettings33"',body)
         self.assertIn('Về Admin',body)
         self.assertNotIn('t'*43,body)
+        r=await self.client.get('/dashboard?view=phone',headers=h)
+        self.assertEqual(r.status,200)
+        self.assertEqual(self.dash_called[-1],('/','t'*43,[('view','phone'),('ui','3')],None))
         r=await self.client.get('/lan/state',headers=h)
         self.assertEqual(await r.json(),{'lanControl':False,'solar':42})
         for path in ['/camera.jpg','/bms-control/api/session','/dashboard?ticket=x','/profile?view=phone&view=wall']:
@@ -244,6 +254,43 @@ class RemoteAdmin(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(otp_step(rfc_seed,'287082',-1,59),1)
 
 class DashboardNavigation(unittest.TestCase):
+    def test_remote_editor_buttons_and_existing_script(self):
+        model={'name':'@admin','uid':'0'*32,'edit':True,'scope':'all','camera':True,'wall':True}
+        raw=('<html><style></style><header><button id="admin3">Menu</button></header>'
+             '<script nonce="existing">var person22='+json.dumps(model)+';'
+             'var work21=null,editing=false,pop=false;'
+             'function start21(){calls.push("layout")}'
+             'function editor20(){calls.push("tabs")}'
+             'function settings(){calls.push("settings")}'
+             '</script></html>').encode()
+        out=remote_dashboard_html(raw).decode()
+        self.assertIn('"scope": "all"',out)
+        self.assertNotIn('#navAdmin3,#admin3',out)
+        self.assertEqual(out.count('<script'),1)
+        self.assertIn('<script nonce="existing">',out)
+        self.assertIn('id="remoteDesign33"',out)
+        denied=remote_dashboard_html(raw.replace(b'"edit": true',b'"edit": false')).decode()
+        self.assertNotIn('id="remoteDesign33"',denied)
+        with self.assertRaises(ValueError):
+            remote_dashboard_html(raw.replace(b'@admin',b'nvthiem'))
+        if not shutil.which('node'):
+            return
+        script=re.search(r'<script nonce="existing">(.*?)</script>',out,re.S).group(1)
+        harness=r'''
+const assert=require('node:assert/strict');
+const calls=[],alerts=[],buttons={remoteDesign33:{},remoteTabs33:{},remoteSettings33:{}};
+let mount;
+const document={readyState:'loading',getElementById:id=>buttons[id],addEventListener:(event,fn)=>{assert.equal(event,'DOMContentLoaded');mount=fn}};
+const alert=s=>alerts.push(s);
+'''+script+r'''
+mount();
+buttons.remoteDesign33.onclick();buttons.remoteTabs33.onclick();buttons.remoteSettings33.onclick();
+assert.deepEqual(calls,['layout','tabs','settings']);
+work21=[];buttons.remoteDesign33.onclick();assert.equal(calls.length,3);
+work21=null;person22.edit=false;buttons.remoteTabs33.onclick();assert.equal(calls.length,3);
+assert.equal(alerts.length,2);
+'''
+        subprocess.run(['node','-e',harness],check=True,capture_output=True,text=True)
     def test_configured_dashboard_only_not_lan_ticket(self):
         body=(b'<html><script>function leave(){if(!password||busy)return;run("adminHome29",{})}'
               b"el('url22').href='https://'+location.hostname+':8446/';</script></html>")

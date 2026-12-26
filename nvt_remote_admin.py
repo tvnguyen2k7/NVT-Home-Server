@@ -253,6 +253,33 @@ def dashboard_page():
     text='<html lang="vi"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Dashboard Admin</title><body><p>Đang mở Dashboard Admin…</p><script nonce="'+nonce+'">var v=localStorage.getItem("view22");if(["phone","tablet","desktop","wall"].indexOf(v)<0)v=Math.min(innerWidth,innerHeight)<600?"phone":innerWidth<1200||navigator.maxTouchPoints>1?"tablet":"desktop";location.replace("/dashboard?view="+v+"&ui=3")</script></body></html>'
     return web.Response(text=text,content_type='text/html',headers={**HEAD,'Content-Security-Policy':"default-src 'none'; script-src 'nonce-"+nonce+"'; frame-ancestors 'none'; base-uri 'none'"})
 
+REMOTE_EDIT_HEADER = (
+    '<button type="button" id="remoteDesign33" title="Di chuyển, thay đổi kích thước và thêm widget">Chỉnh bố cục</button>'
+    '<button type="button" id="remoteTabs33">Quản lý tab</button>'
+    '<button type="button" id="remoteSettings33">Giao diện</button>'
+)
+REMOTE_EDIT_JS = r'''
+; (function(){
+ function mountRemoteEditor33(){
+  function bind(id,action){
+   var button=document.getElementById(id);
+   if(!button)return;
+   button.onclick=function(){
+    if(!person22.edit)return alert('Tài khoản này không có quyền chỉnh bố cục.');
+    if((typeof work21!=='undefined'&&work21)||(typeof editing!=='undefined'&&editing)||(typeof pop!=='undefined'&&pop))
+      return alert('Hãy lưu hoặc đóng trình chỉnh sửa đang mở trước.');
+    try{action()}catch(e){alert('Không mở được trình chỉnh sửa Dashboard: '+e.message)}
+   };
+  }
+  bind('remoteDesign33',function(){if(typeof start21!=='function')throw Error('Không tìm thấy start21');start21()});
+  bind('remoteTabs33',function(){if(typeof editor20!=='function')throw Error('Không tìm thấy editor20');editor20()});
+  bind('remoteSettings33',function(){if(typeof settings!=='function')throw Error('Không tìm thấy settings');settings()});
+ }
+ if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',mountRemoteEditor33);
+ else setTimeout(mountRemoteEditor33,0);
+})();
+'''
+
 def remote_dashboard_html(body):
     # Preserve the local Admin's edit rights and profile; camera and device
     # control remain separate. Gateway permits only explicitly listed layout writes.
@@ -264,12 +291,27 @@ def remote_dashboard_html(body):
     info,length=json.JSONDecoder().raw_decode(text[pos:])
     if info.get('name')!='@admin' or info.get('uid')!='0'*32:
         raise ValueError('Not an Admin Dashboard')
-    info.update(camera=False,wall=False,scope='view')
+    # Keep the authenticated Admin model's scope and edit flag. The gateway,
+    # not client-side scope flags, blocks device commands and camera routes.
+    info.update(camera=False,wall=False)
     text=text[:pos]+json.dumps(info,ensure_ascii=True).replace('<',chr(92)+'u003c')+text[pos+length:]
     text=text.replace("location.replace('/?view","location.replace('/dashboard?view").replace("location.assign('/?view","location.assign('/dashboard?view")
     text=text.replace("location.href='/'","location.href='/dashboard'").replace('setInterval(externalState6,2000)','setInterval(externalState6,12000)').replace('bmsNext=bmsLast+(ok?850:2500)','bmsNext=bmsLast+(ok?3500:8000)')
-    text=text.replace('</style>','#navAdmin3,#admin3,#ezNav,#ezWall,#camera5,#cam{display:none!important}</style>',1)
-    text=text.replace('</header>','<a href="/admin" style="color:#78e7d2">Về Admin</a></header>',1)
+    text=text.replace('</style>','#navAdmin3,#ezNav,#ezWall,#camera5,#cam{display:none!important}'
+                      '#remoteDesign33,#remoteTabs33,#remoteSettings33{display:inline-flex!important;align-items:center;flex-shrink:0;white-space:nowrap;'
+                      'font-size:12px;min-height:36px}#remoteDesign33{background:#78e7d2;color:#082436}'
+                      '</style>',1)
+    # Add direct entry points using the existing editor. Embed the JS in the
+    # original script containing person22, retaining its CSP authorization.
+    controls=''
+    if info.get('edit') is True:
+        marker=text.index(anchor)
+        script_end=text.find('</script>',marker)
+        if script_end<0 or '</header>' not in text:
+            raise ValueError('Unsupported Dashboard editor markup')
+        text=text[:script_end]+REMOTE_EDIT_JS+text[script_end:]
+        controls=REMOTE_EDIT_HEADER
+    text=text.replace('</header>',controls+'<a href="/admin" style="color:#78e7d2">Về Admin</a></header>',1)
     return text.encode('utf-8')
 
 
@@ -325,7 +367,7 @@ def bridge(cfg, sessions, upstream=None, dashboard_upstream=None):
             path='/' if req.path=='/dashboard' else req.path
             query=list(req.query.items())
             # Remote dashboard uses UI3; save/check the same modern profile as local.
-            if path=='/profile' and 'ui' not in req.query:
+            if path in {'/','/profile'} and 'ui' not in req.query:
                 query.append(('ui','3'))
             forward_dash=dashboard_upstream or dash_forward
             status,headers,body=await forward_dash(path,ticket,query,data)
