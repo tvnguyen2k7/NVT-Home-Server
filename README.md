@@ -225,3 +225,26 @@ Dịch vụ NVT và Admin khởi động lại. Các bước tự động đang 
 Chạy `sudo python3 storage_check.py` khi ít người xem camera. Đo đọc trực tiếp tuần tự và ngẫu nhiên 4 KiB ở độ sâu hàng đợi 1 trên ổ Armbian và eMMC nhận diện được. Máy có thể chậm tạm thời. Không ghi vào thiết bị được đo. Không suy luận tốc độ ghi hoặc tuổi thọ từ phép đo này.
 
 Để tạo bản sao ứng dụng khi không nâng cấp, chạy `sudo python3 update_tx3.py --backup-only`. Tại thư mục bản sao, kiểm tra bằng `sudo sha256sum -c SHA256SUMS`. Để dự phòng hỏng thẻ hoặc TX3, giữ một bản ngoài thiết bị. Định kỳ tắt máy đúng cách, tháo thẻ sau khi máy đã tắt và dùng đầu đọc trên máy tính tạo ảnh toàn bộ ổ gồm cả /boot và phân vùng gốc. Thử phục hồi trên thẻ dự phòng cùng dung lượng thực hoặc lớn hơn và kiểm tra khởi động trên TX3 khi đã rút thẻ gốc. Không dùng ảnh Android để khôi phục NVT. Nếu thay box khác, kiểm tra tương thích boot, địa chỉ IP, chứng chỉ và quyền tệp trước khi khôi phục cấu hình.
+
+### Widget BMS · Pin lưu trữ (TX3, độc lập Mika)
+
+Cần BMS Monitor TX3 0.5.7 trở lên (không nạp lại ESP32). Cập nhật hai kho trên TX3 theo thứ tự:
+
+```bash
+cd ~/NVT-BMS-Monitor
+git pull --ff-only && sudo python3 -I deploy_tx3.py
+cd ~/NVT-Home-Server
+git pull --ff-only
+sudo python3 -I install_bms_widget.py --check
+sudo python3 -I install_bms_widget.py
+```
+
+Bộ cài kiểm tra tương thích với `/opt/nvt/lan.py` đang chạy, cả UI3 nếu có, thêm đúng điểm tích hợp và tự hoàn tác mã nếu kiểm tra khởi động thất bại. Không dùng update_tx3.py để thay toàn bộ UI3; không sửa các tab, bố cục, tài khoản, camera hay MQ Solar cũ. Có thể phải sửa bộ cài nếu bản UI3 tại TX3 khác với các điểm tích hợp đã kiểm thử. Chạy lúc không có tác vụ tự động quan trọng đang chạy vì dịch vụ NVT sẽ khởi động lại.
+
+Dashboard → Chỉnh trang hiện tại → + Widget → **BMS · Pin lưu trữ**. Kéo và tăng kích thước nếu cần để thấy toàn bộ SOC, điện áp, dòng/công suất, năng lượng và các pack. Chạm pack để xem nhiệt độ, Δ Cell và thời gian sử dụng. Widget tự tìm số pack, tên pack; lần tải sau tài khoản đang hoạt động sẽ lưu theo cơ chế bố cục hiện có. Có thể thêm vào tab Điện mặt trời cạnh MQ Solar. Không tự chèn vào bố cục của các tài khoản khác.
+
+Luồng riêng: Dashboard HTTPS (tài khoản NVT) → NVT Home Server GET /api/bms → API đọc BMS Monitor qua loopback 127.0.0.1:8765. Token ngẫu nhiên hoặc có sẵn được giữ ở /etc/nvt-bms-monitor/widget.env (root 0600) và cấp qua systemd LoadCredential cho nvt.service. Không chuyển token ra trình duyệt, không cần mở cổng 8765 ra Internet. Tài khoản chỉ xem đọc được widget sau đăng nhập. Nếu Dashboard đã được cấu hình truy cập từ xa hợp lệ thì widget đi cùng Dashboard.
+
+Lấy dữ liệu khi widget hiển thị khoảng mỗi 1 giây; các client dùng chung cache TX3, không gửi yêu cầu BLE mới. Khi mất liên lạc, không hiển thị số 0 giả. SOC tổng chỉ khi đủ pack, cùng nhóm song song đã xác nhận hoặc một pack. Nếu chưa xác nhận nhóm nhiều pack, vẫn xem từng pack nhưng không suy đoán SOC tổng. Đơn vị năng lượng là ước tính từ BMS; tốc độ thực phụ thuộc chu kỳ BLE và mạng.
+
+Gỡ widget khỏi bố cục trước khi hoàn tác. Dùng `sudo python3 -I install_bms_widget.py --rollback`; giữ token đọc BMS để không ảnh hưởng các ứng dụng khác. Biện pháp kiểm thử giả lập không xác nhận phiên bản UI3 cài thực tế hoặc kết nối phần cứng.

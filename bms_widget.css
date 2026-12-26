@@ -1,0 +1,51 @@
+/* NVT BMS widget, scalable in UI3/LAN grid */
+.nvt-bms-widget{box-sizing:border-box;width:100%;height:100%;min-height:0;overflow:auto;text-align:left;padding:10px;color:#edf8ff;background:linear-gradient(145deg,rgba(14,36,55,.84),rgba(9,25,43,.8));font:500 12px -apple-system,Segoe UI,sans-serif;border-radius:inherit}
+.nvt-bms-widget *{box-sizing:border-box}
+.nvt-bms-widget .bms-head{display:flex;justify-content:space-between;align-items:center;gap:5px;margin-bottom:7px}
+.nvt-bms-widget .bms-head b{font-size:14px;white-space:normal;color:#f0faff}
+.nvt-bms-widget .bms-status{font-size:11px;color:#71e7c0;white-space:nowrap}
+.nvt-bms-widget .bms-status.bad{color:#ffbf86}
+.nvt-bms-widget .bms-summary{display:flex;align-items:center;gap:10px;margin-bottom:8px}
+.nvt-bms-widget .bms-soc{flex:0 0 33%;max-width:110px;min-width:66px;border-radius:12px;background:#0e2337;padding:8px 3px;text-align:center}
+.nvt-bms-widget .bms-soc strong{font-size:28px;font-size:clamp(24px,4vw,36px);font-weight:700;line-height:1.1;color:#61e5ad;display:block}
+.nvt-bms-widget .bms-soc small,.nvt-bms-widget .bms-remaining small,.nvt-bms-widget .bms-metric small,.nvt-bms-widget .bms-ah{font-size:11px;color:#aac1d3}
+.nvt-bms-widget .bms-remaining{flex:1;min-width:0;display:flex;flex-direction:column;gap:3px}
+.nvt-bms-widget .bms-direction{font-size:13px;color:#ffcb79;font-weight:650}
+.nvt-bms-widget .bms-line{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:2px;font-size:11px;color:#aac1d3}
+.nvt-bms-widget .bms-line b{font-size:12px;color:#eef8ff;white-space:nowrap}
+.nvt-bms-widget .bms-track{background:#294658;height:6px;border-radius:6px;overflow:hidden}
+.nvt-bms-widget .bms-track span{display:block;height:100%;width:0;background:linear-gradient(90deg,#21baa8,#63eab2);border-radius:6px}
+.nvt-bms-widget .bms-metrics{display:flex;gap:5px;margin-bottom:7px}
+.nvt-bms-widget .bms-metric{flex:1;min-width:0;padding:6px;background:#0c2033;border:1px solid #30495b;border-radius:9px;overflow:hidden}
+.nvt-bms-widget .bms-metric b{font-size:17px;font-size:clamp(14px,2.3vw,22px);white-space:nowrap;display:block;line-height:1.2}
+.nvt-bms-widget .bms-packs{display:flex;flex-wrap:wrap;gap:5px;justify-content:center}
+.nvt-bms-widget button.bms-pack{flex:1 1 65px;min-width:0;max-width:155px;min-height:0;margin:0;padding:5px 2px;background:#11283d;border:1px solid #34516a;border-radius:9px;color:#eef8ff;font:500 11px -apple-system,Segoe UI,sans-serif;display:flex;flex-direction:column;align-items:center;gap:3px}
+.nvt-bms-widget .bms-pack-label{display:block;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:11px;font-weight:bold}
+.nvt-bms-widget .bms-body{display:block;width:51px;height:70px;border:2px solid #7897ab;border-radius:9px;position:relative;margin:8px 0 1px;background:#1b3246;overflow:visible}
+.nvt-bms-widget .bms-body:before{content:'';position:absolute;left:50%;transform:translateX(-50%);width:20px;height:5px;top:-7px;background:#7897ab;border-radius:3px 3px 0 0}
+.nvt-bms-widget .bms-fill{position:absolute;left:2px;right:2px;bottom:2px;height:0;background:linear-gradient(0deg,#128b78,#42cda0);border-radius:5px;max-height:calc(100% - 4px)}
+.nvt-bms-widget .bms-pack[data-offline=true] .bms-fill{background:#425b6d}
+.nvt-bms-widget .bms-body-text{position:absolute;top:0;right:0;bottom:0;left:0;display:flex;flex-direction:column;align-items:center;justify-content:center;text-shadow:0 1px 3px #071827;font-size:11px;color:#fff}
+.nvt-bms-widget .bms-body-text strong{font-size:17px;margin:1px 0;color:#fff}
+.nvt-bms-widget .bms-ah{white-space:nowrap}
+.nvt-bms-widget .bms-warning{margin-top:6px;font-size:11px;color:#ffce8a;line-height:1.3}
+.nvt-bms-widget .bms-warning:empty{display:none}
+.nvt-bms-widget.bms-small .bms-summary{gap:6px;margin-bottom:5px}
+.nvt-bms-widget.bms-small .bms-metric{padding:4px}
+.nvt-bms-widget.bms-small .bms-body{height:45px;width:45px;margin-top:6px}
+.nvt-bms-widget.bms-small .bms-body-text .bms-volt,.nvt-bms-widget.bms-small .bms-body-text .bms-current,.nvt-bms-widget.bms-small .bms-ah{display:none}
+.nvt-bms-widget.bms-small .bms-remaining small,.nvt-bms-widget.bms-small .bms-time{display:none}
+.nvt-bms-widget.bms-small .bms-soc{padding:3px}
+.nvt-bms-widget.bms-small .bms-soc strong{font-size:22px}
+.nvt-bms-widget.bms-tiny .bms-remaining,.nvt-bms-widget.bms-tiny .bms-metrics{display:none}
+.nvt-bms-widget.bms-tiny .bms-soc{max-width:none;flex:1;display:flex;gap:4px;align-items:center;justify-content:center}
+.nvt-bms-widget.bms-tiny .bms-summary{margin:0 0 4px}
+.nvt-bms-widget.bms-tiny .bms-pack{padding:2px}
+.nvt-bms-widget.bms-tiny .bms-body{height:34px;width:42px;margin-top:5px}
+.nvt-bms-widget.bms-narrow .bms-summary{flex-direction:column;align-items:stretch}
+.nvt-bms-widget.bms-narrow .bms-soc{max-width:none}
+.nvt-bms-widget.bms-narrow .bms-metrics{flex-wrap:wrap}
+.nvt-bms-widget.bms-narrow .bms-metric{min-width:44%;flex:1 1 44%}
+#nvt-bms-detail{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;text-align:left}
+#nvt-bms-detail>div{padding:10px;border-radius:9px;background:#132c40;min-width:0}
+#nvt-bms-detail small{font-size:12px;color:#a9bbce}#nvt-bms-detail b{display:block;font-size:20px;margin-top:3px;overflow-wrap:anywhere}
