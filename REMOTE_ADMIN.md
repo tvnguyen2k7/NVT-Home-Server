@@ -95,8 +95,13 @@ Nút Về Dashboard có hai lựa chọn như LAN:
   Gateway xác thực lại mật khẩu Admin TX3, dùng vé LAN do Admin cấp **chỉ trong
   bộ nhớ TX3**, xác minh UID @admin, không chuyển cookie LAN ra Internet.
   Phiên Dashboard phụ thuộc phiên Remote Admin và hết hạn cùng phiên đó.
-  Dashboard từ xa **chỉ xem** bố cục, Solar, BMS widget, thông số sức khỏe và
-  lịch sử; không cho chỉnh bố cục, điều khiển thiết bị, camera hoặc BMS Control.
+  Dashboard từ xa **chỉnh sửa bố cục @admin** và tự lưu trực tiếp vào hồ sơ
+  UI3 trên TX3, cùng dữ liệu với LAN theo từng loại màn hình (phone, tablet,
+  desktop, wall). Có thể sao chép bố cục từ tài khoản khác nếu TX3 đã có
+  tính năng Admin Layout Copy. Nếu revision thay đổi đồng thời, TX3 trả 409
+  để tránh ghi đè; tải lại trước khi chỉnh tiếp. Solar, BMS widget, thông số
+  sức khỏe và lịch sử vẫn xem được; điều khiển thiết bị, camera và BMS Control
+  chưa được mở từ Dashboard Remote Admin.
 - Đăng nhập tài khoản khác: mở Worker Dashboard đang dùng, đăng nhập độc lập.
 
 ```sh
@@ -110,8 +115,8 @@ Chạy qua SSH trong LAN; gõ YES. Bộ cập nhật giữ mật khẩu, OTP, se
 dữ liệu xác thực; chỉ restart dịch vụ nvt-remote-admin, phiên Admin hiện tại hết
 hạn và cần đăng nhập lại. Không thay Dashboard hiện tại.
 **Với tính năng Dashboard Admin, phải deploy lại nvt_admin_worker.mjs của
-Worker nvt-admin** (giữ binding và Secret). Worker mới cho phép danh sách GET
-chỉ xem của Dashboard; Worker cũ sẽ trả lỗi 404. Không chỉnh Worker Dashboard cũ.
+Worker nvt-admin** (giữ binding và Secret). Worker mới cho phép GET
+Dashboard và POST lưu/copy bố cục; Worker cũ sẽ trả lỗi 404. Không chỉnh Worker Dashboard cũ.
 Nếu gateway probe thất bại, bộ cập nhật thử phục hồi code/config trước đó.
 
 ## Giới hạn có chủ ý
@@ -132,7 +137,7 @@ Dịch vụ DynamicUser, không có quyền chạy systemctl trực tiếp; ph�
 dùng hành động tool sẵn có của Admin (vẫn cần mật khẩu Admin TX3).
 Chặn các hành động cloud31 (tắt Tunnel), ops4/check/update (nâng cấp),
 studio/adminOther30 (ticket Dashboard LAN), và dừng/tắt tự khởi động
-Tailscale. adminHome29 chỉ được dùng riêng sau khi có phiên Remote Admin và mật khẩu Admin TX3; cookie LAN không gửi tới trình duyệt. Dashboard Admin chỉ xem trên Worker Admin; tài khoản khác chuyển sang Worker Dashboard riêng (đăng nhập độc lập). Các liên kết LAN, camera, Dashboard Studio có thể không dùng được
+Tailscale. adminHome29 chỉ được dùng riêng sau khi có phiên Remote Admin và mật khẩu Admin TX3; cookie LAN không gửi tới trình duyệt. Dashboard Admin đọc/ghi đúng hồ sơ @admin trên Worker Admin; tài khoản khác chuyển sang Worker Dashboard riêng (đăng nhập độc lập). Các liên kết LAN, camera, Dashboard Studio có thể không dùng được
 qua Worker Admin; giữ chúng trên LAN/Tailscale. Không phải bản sao toàn bộ
 Dashboard và không phải cổng SSH. Admin thông thường vẫn có quyền sửa hệ thống;
 chỉ thực hiện thao tác có chủ đích, một số thao tác có thể ảnh hưởng dịch vụ.

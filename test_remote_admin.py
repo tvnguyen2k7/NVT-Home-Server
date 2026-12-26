@@ -7,7 +7,7 @@ import time
 import unittest
 from unittest.mock import patch
 from aiohttp.test_utils import TestClient, TestServer
-from nvt_remote_admin import bridge, Sessions, otp_step, password_hash, permitted, COOKIE, source_bucket, valid_password, remote_admin_html, dashboard_host_for, upgrade, readonly_dashboard
+from nvt_remote_admin import bridge, Sessions, otp_step, password_hash, permitted, COOKIE, source_bucket, valid_password, remote_admin_html, dashboard_host_for, upgrade, remote_dashboard_html
 
 HOST='nvt-admin.example.workers.dev'
 DASHBOARD='nvt-home.example.workers.dev'
@@ -36,12 +36,28 @@ class RemoteAdmin(unittest.IsolatedAsyncioTestCase):
                 return 200,{'Content-Type':'application/json','Set-Cookie':'__Host-nvt22='+('t'*43)+'; Secure; HttpOnly'},b'{"ok":true}'
             return 200,{'Content-Type':'application/json'},b'{"ok":true}'
         self.dash_called=[]
-        async def dashboard(path,ticket,query):
-            self.dash_called.append((path,ticket,query))
+        self.profile={'rev':0,'layout':{'title':'Admin'},'settings':{'title':'Admin'},'idle':0}
+        async def dashboard(path,ticket,query,data=None):
+            self.dash_called.append((path,ticket,query,data))
+            if path=='/profile':
+                if dict(query).get('ui')!='3':
+                    return 400,{},b''
+                if data is not None:
+                    if data['rev']!=self.profile['rev']:
+                        return 409,{},b''
+                    self.profile={**data,'rev':self.profile['rev']+1}
+                return 200,{'Content-Type':'application/json'},json.dumps({'rev':self.profile['rev']}).encode()
+            if path=='/admin-layout-sources30':
+                return 200,{'Content-Type':'application/json'},json.dumps({'sources':['nvthiem'],'rev':self.profile['rev']}).encode()
+            if path=='/admin-layout-copy30':
+                if data['rev']!=self.profile['rev']:
+                    return 409,{},b''
+                self.profile.update(layout={'title':'nvthiem'},rev=self.profile['rev']+1)
+                return 200,{'Content-Type':'application/json'},json.dumps({'ok':True,'rev':self.profile['rev']}).encode()
             if path=='/me':
                 return 200,{'Content-Type':'application/json'},json.dumps({'uid':'0'*32}).encode()
             if path=='/':
-                model={'name':'@admin','uid':'0'*32,'edit':True,'camera':True,'wall':True,'saved':{'title':'Admin'}}
+                model={'name':'@admin','uid':'0'*32,'edit':True,'camera':True,'wall':True,'saved':self.profile}
                 return 200,{'Content-Type':'text/html'},b'<html><header></header><script>var person22='+json.dumps(model).encode()+b';</script></html>'
             if path=='/lan/state':
                 return 200,{'Content-Type':'application/json'},b'{"lanControl":true,"ring":1,"solar":42}'
@@ -103,11 +119,12 @@ class RemoteAdmin(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.client.post('/admin',headers=h,json=data)).status,401)
         self.assertEqual((await self.login(otp=otp)).status,401)
         self.assertEqual(Sessions(self.cfg,self.state).last,self.sessions.last)
-    async def test_admin_dashboard_ticket_readonly_and_revocation(self):
+    async def test_admin_dashboard_ticket_edit_and_revocation(self):
         r=await self.login()
         token=r.cookies[COOKIE].value
         h={**self.headers,'Cookie':COOKIE+'='+token}
         self.assertEqual((await self.client.get('/api/bms',headers=h)).status,401)
+        self.assertEqual((await self.client.post('/profile?view=phone',headers=h,json={})).status,401)
         self.assertEqual((await self.client.post('/admin',headers=h,json={'action':'adminHome29','password':'wrong-password'})).status,401)
         self.assertEqual((await self.client.get('/dashboard',headers=h,allow_redirects=False)).status,303)
         r=await self.client.post('/admin',headers=h,json={'action':'adminHome29','password':'local-admin','ticket':'injected'})
@@ -118,7 +135,7 @@ class RemoteAdmin(unittest.IsolatedAsyncioTestCase):
         r=await self.client.get('/dashboard?view=phone&ui=3',headers=h)
         self.assertEqual(r.status,200)
         body=await r.text()
-        self.assertIn('"edit": false',body)
+        self.assertIn('"edit": true',body)
         self.assertIn('"camera": false',body)
         self.assertIn('Về Admin',body)
         self.assertNotIn('t'*43,body)
@@ -126,11 +143,36 @@ class RemoteAdmin(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await r.json(),{'lanControl':False,'solar':42})
         for path in ['/camera.jpg','/bms-control/api/session','/dashboard?ticket=x','/profile?view=phone&view=wall']:
             self.assertEqual((await self.client.get(path,headers=h)).status,404)
-        for path in ['/lan/command','/profile?view=phone']:
+        for path in ['/lan/command','/admin-layout-sources30?view=phone','/profile?view=phone&ui=2']:
             self.assertEqual((await self.client.post(path,headers=h,json={})).status,404)
+        save={'layout':{'title':'Remote'},'settings':{'title':'Admin'},'idle':0,'rev':0}
+        self.assertEqual((await self.client.post('/profile?view=phone',headers=h,json={})).status,400)
+        self.assertEqual((await self.client.post('/profile?view=phone',headers={**h,'X-NVT-Admin-Origin':'https://evil.test'},json=save)).status,403)
+        self.assertEqual((await self.client.post('/profile?view=phone',headers={**self.headers,'Cookie':'__Host-nvt22=forged'},json=save)).status,401)
+        r=await self.client.post('/profile?view=phone',headers=h,json=save)
+        self.assertEqual(r.status,200)
+        self.assertEqual(await r.json(),{'rev':1})
+        self.assertEqual(self.dash_called[-1],('/profile','t'*43,[('view','phone'),('ui','3')],save))
+        self.assertEqual(self.profile['layout'],save['layout'])
+        # A concurrent local save changes the same profile revision.
+        self.profile.update(rev=2,layout={'title':'Local'})
+        self.assertEqual((await self.client.post('/profile?view=phone',headers=h,json=save)).status,409)
+        self.assertEqual(self.profile['layout'],{'title':'Local'})
+        r=await self.client.get('/dashboard?view=phone&ui=3',headers=h)
+        self.assertIn('"title": "Local"',await r.text())
+        r=await self.client.get('/profile?view=phone',headers=h)
+        self.assertEqual(await r.json(),{'rev':2})
+        r=await self.client.get('/admin-layout-sources30?view=phone',headers=h)
+        self.assertEqual(await r.json(),{'sources':['nvthiem'],'rev':2})
+        self.assertEqual((await self.client.post('/admin-layout-copy30?view=phone',headers=h,json={'source':'nvthiem','rev':1})).status,409)
+        r=await self.client.post('/admin-layout-copy30?view=phone',headers=h,json={'source':'nvthiem','rev':2})
+        self.assertEqual(await r.json(),{'ok':True,'rev':3})
+        self.assertEqual(self.profile['layout'],{'title':'nvthiem'})
+        self.assertEqual(self.profile['settings'],save['settings'])
         await self.client.post('/logout',headers=h,allow_redirects=False)
         self.assertEqual((await self.client.get('/api/bms',headers=h)).status,401)
         self.assertNotIn(token,self.sessions.dashboard)
+        self.assertEqual((await self.client.post('/profile?view=phone',headers=h,json=save)).status,401)
     async def test_throttle_persists_and_session_expiry(self):
         for _ in range(5):
             self.assertEqual((await self.login(password='invalid-password')).status,401)

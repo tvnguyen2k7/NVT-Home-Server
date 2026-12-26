@@ -28,8 +28,11 @@ CLOUD_CONFIG = Path('/etc/nvt-cloud/access')
 PORT = 18748
 COOKIE = '__Host-nvtadmin'
 HTTP_CLIENT = web.AppKey('client', ClientSession)
-DASH_READ = {'/dashboard','/me','/profile','/lan/state','/lan/solar','/api/bms','/api/health','/api/history','/mq-day.png','/mq-night.png'}
+DASH_READ = {'/dashboard','/me','/profile','/admin-layout-sources30','/lan/state','/lan/solar','/api/bms','/api/health','/api/history','/mq-day.png','/mq-night.png'}
+DASH_WRITE = {'/profile','/admin-layout-copy30'}
+DASH_ROUTES = DASH_READ | DASH_WRITE
 VIEWS = {'phone','tablet','desktop','wall'}
+PROFILE_LIMIT = 1_100_000
 LAN_COOKIE = '__Host-nvt22'
 HEAD = {'Cache-Control':'private, no-store', 'X-Frame-Options':'DENY',
         'Referrer-Policy':'same-origin', 'X-Content-Type-Options':'nosniff'}
@@ -232,10 +235,10 @@ btn('Hủy',function(){overlay.remove()});admin.focus();return;
 def valid_dash_query(path, query):
     if len(query)!=len(set(query)):
         return False
-    if path in {'/dashboard','/profile'}:
+    if path in {'/dashboard','/profile','/admin-layout-sources30','/admin-layout-copy30'}:
         if not query:
             return path=='/dashboard'
-        return (set(query)<=({'view','ui'} if path=='/dashboard' else {'view'})
+        return (set(query)<=({'view','ui'} if path in {'/dashboard','/profile'} else {'view'})
                 and query.get('view') in VIEWS and query.get('ui','3')=='3')
     return not query
 
@@ -245,9 +248,9 @@ def dashboard_page():
     text='<html lang="vi"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Dashboard Admin</title><body><p>Đang mở Dashboard Admin…</p><script nonce="'+nonce+'">var v=localStorage.getItem("view22");if(["phone","tablet","desktop","wall"].indexOf(v)<0)v=Math.min(innerWidth,innerHeight)<600?"phone":innerWidth<1200||navigator.maxTouchPoints>1?"tablet":"desktop";location.replace("/dashboard?view="+v+"&ui=3")</script></body></html>'
     return web.Response(text=text,content_type='text/html',headers={**HEAD,'Content-Security-Policy':"default-src 'none'; script-src 'nonce-"+nonce+"'; frame-ancestors 'none'; base-uri 'none'"})
 
-def readonly_dashboard(body):
-    # Validate the actual @admin model before returning HTML. Strip editing/camera
-    # rights from the client model; the gateway separately enforces GET-only.
+def remote_dashboard_html(body):
+    # Preserve the local Admin's edit rights and profile; camera and device
+    # control remain separate. Gateway permits only explicitly listed layout writes.
     text=body.decode('utf-8')
     anchor='var person22='
     if anchor not in text:
@@ -256,7 +259,7 @@ def readonly_dashboard(body):
     info,length=json.JSONDecoder().raw_decode(text[pos:])
     if info.get('name')!='@admin' or info.get('uid')!='0'*32:
         raise ValueError('Not an Admin Dashboard')
-    info.update(edit=False,camera=False,wall=False,scope='view')
+    info.update(camera=False,wall=False,scope='view')
     text=text[:pos]+json.dumps(info,ensure_ascii=True).replace('<',chr(92)+'u003c')+text[pos+length:]
     text=text.replace("location.replace('/?view","location.replace('/dashboard?view").replace("location.assign('/?view","location.assign('/dashboard?view")
     text=text.replace("location.href='/'","location.href='/dashboard'").replace('setInterval(externalState6,2000)','setInterval(externalState6,12000)').replace('bmsNext=bmsLast+(ok?850:2500)','bmsNext=bmsLast+(ok?3500:8000)')
@@ -266,7 +269,7 @@ def readonly_dashboard(body):
 
 
 def bridge(cfg, sessions, upstream=None, dashboard_upstream=None):
-    app = web.Application(client_max_size=100000)
+    app = web.Application(client_max_size=PROFILE_LIMIT)
     base = 'https://'+cfg['ip']+':8445'
     dash_base = 'https://'+cfg['ip']+':8446'
     pin = Fingerprint(bytes.fromhex(cfg['cert']))
@@ -280,29 +283,57 @@ def bridge(cfg, sessions, upstream=None, dashboard_upstream=None):
         async with app[HTTP_CLIENT].request(req.method,base+'/admin',json=data,headers=headers,
                                          ssl=pin,allow_redirects=False) as r:
             return r.status, dict(r.headers), await r.read()
-    async def dash_forward(path,ticket,query):
+    async def dash_forward(path,ticket,query,data=None):
         headers={'Cookie':LAN_COOKIE+'='+ticket,'X-Account':'0'*32,'X-MQ':'1'}
-        async with app[HTTP_CLIENT].get(dash_base+path,params=query,headers=headers,
-                                       ssl=pin,allow_redirects=False) as r:
+        if data is not None:
+            headers.update({'Origin':dash_base,'Content-Type':'application/json'})
+        async with app[HTTP_CLIENT].request('POST' if data is not None else 'GET',
+                        dash_base+path,params=query,headers=headers,json=data,
+                        ssl=pin,allow_redirects=False) as r:
             return r.status,dict(r.headers),await r.read()
-    async def dash_read(req, token):
+    async def dash_request(req, token):
         ticket=sessions.dashboard.get(token)
         if not ticket:
             return redirect('/admin') if req.path=='/dashboard' else web.Response(status=401,headers=HEAD)
         if req.path=='/dashboard' and not req.query:
             return dashboard_page()
+        data=None
+        if req.method=='POST':
+            if req.content_type!='application/json':
+                return web.Response(status=415,headers=HEAD)
+            limit=PROFILE_LIMIT if req.path=='/profile' else 2048
+            if (req.content_length or 0)>limit:
+                return web.Response(status=413,headers=HEAD)
+            try:
+                raw=await req.read()
+                if len(raw)>limit:
+                    return web.Response(status=413,headers=HEAD)
+                data=json.loads(raw)
+                required={'layout','settings','idle','rev'} if req.path=='/profile' else {'source','rev'}
+                if not isinstance(data,dict) or set(data)!=required:
+                    return web.Response(status=400,headers=HEAD)
+                if req.path=='/admin-layout-copy30' and not isinstance(data['source'],str):
+                    return web.Response(status=400,headers=HEAD)
+            except (ValueError,TypeError,RecursionError):
+                return web.Response(status=400,headers=HEAD)
         try:
             path='/' if req.path=='/dashboard' else req.path
-            status,headers,body=await (dashboard_upstream or dash_forward)(path,ticket,list(req.query.items()))
+            query=list(req.query.items())
+            # Remote dashboard uses UI3; save/check the same modern profile as local.
+            if path=='/profile' and 'ui' not in req.query:
+                query.append(('ui','3'))
+            forward_dash=dashboard_upstream or dash_forward
+            status,headers,body=await forward_dash(path,ticket,query,data)
             if not sessions.allowed(token) or sessions.dashboard.get(token)!=ticket:
                 return web.Response(status=401,headers=HEAD)
             if status==401 or (path=='/' and b'id="login"' in body):
                 sessions.dashboard.pop(token,None)
                 return redirect('/admin') if path=='/' else web.Response(status=401,headers=HEAD)
+            # Preserve revision conflicts, validation errors and all other upstream status.
             if status!=200:
                 return web.Response(status=502 if 300<=status<400 else status,headers=HEAD)
             if path=='/':
-                body=readonly_dashboard(body)
+                body=remote_dashboard_html(body)
             elif path=='/lan/state':
                 state=json.loads(body)
                 state.pop('ring',None)
@@ -323,8 +354,8 @@ def bridge(cfg, sessions, upstream=None, dashboard_upstream=None):
         if not hmac.compare_digest(h.get('X-NVT-Admin-Edge','').encode(),cfg['edge'].encode()) or h.get('X-NVT-Admin-Site')!=cfg['host']:
             return web.Response(status=403,headers=HEAD)
         post = req.method=='POST'
-        routes = {'/login','/logout','/admin'} if post else {'/','/admin'}|DASH_READ if req.method=='GET' else set()
-        if req.path not in routes or (req.path in DASH_READ and not valid_dash_query(req.path,req.query)) or (req.path not in DASH_READ and req.query_string):
+        routes = {'/login','/logout','/admin'}|DASH_WRITE if post else {'/','/admin'}|DASH_READ if req.method=='GET' else set()
+        if req.path not in routes or (req.path in DASH_ROUTES and not valid_dash_query(req.path,req.query)) or (req.path not in DASH_ROUTES and req.query_string):
             return web.Response(status=404,headers=HEAD)
         origin = h.get('X-NVT-Admin-Origin','')
         if (post or origin) and origin!='https://'+cfg['host']:
@@ -339,6 +370,8 @@ def bridge(cfg, sessions, upstream=None, dashboard_upstream=None):
         if req.path=='/login':
             if req.content_type!='application/x-www-form-urlencoded':
                 return web.Response(status=415,headers=HEAD)
+            if (req.content_length or 0)>8192 or len(await req.read())>8192:
+                return web.Response(status=413,headers=HEAD)
             form = await req.post()
             if set(form)!={'password','otp'} or len(form)!=2:
                 return web.Response(status=400,headers=HEAD)
@@ -359,13 +392,15 @@ def bridge(cfg, sessions, upstream=None, dashboard_upstream=None):
             if post or (req.path in DASH_READ and req.path!='/dashboard'):
                 return web.json_response({'error':'Phiên Remote Admin hết hạn. Mở lại / để đăng nhập.'},status=401,headers=HEAD)
             return redirect('/')
-        if req.path in DASH_READ:
-            return await dash_read(req,token)
+        if req.path in DASH_ROUTES:
+            return await dash_request(req,token)
         data = None
         if post:
             if req.content_type!='application/json':
                 return web.Response(status=415,headers=HEAD)
             try:
+                if (req.content_length or 0)>100000 or len(await req.read())>100000:
+                    return web.Response(status=413,headers=HEAD)
                 data = await req.json()
                 if isinstance(data,dict) and data.get('action')=='adminHome29':
                     # Only this password-authenticated action mints a dashboard
@@ -386,7 +421,7 @@ def bridge(cfg, sessions, upstream=None, dashboard_upstream=None):
                 return web.Response(status=401,headers=HEAD)
             if post and data.get('action')=='adminHome29':
                 # LAN cookie never leaves TX3 gateway memory. Validate /me
-                # before authorizing this browser's read-only dashboard.
+                # before authorizing this browser's dashboard.
                 if status!=200:
                     return web.json_response({'error':'Không xác thực được Admin.'},status=status,headers=HEAD)
                 jar=SimpleCookie()
@@ -394,7 +429,7 @@ def bridge(cfg, sessions, upstream=None, dashboard_upstream=None):
                 ticket=jar[LAN_COOKIE].value if LAN_COOKIE in jar else ''
                 if not re.fullmatch(r'[A-Za-z0-9_-]{43}',ticket):
                     return web.Response(status=502,headers=HEAD)
-                ms,_,mb=await (dashboard_upstream or dash_forward)('/me',ticket,[])
+                ms,_,mb=await (dashboard_upstream or dash_forward)('/me',ticket,[],None)
                 if ms!=200 or json.loads(mb).get('uid')!='0'*32 or not sessions.allowed(token):
                     return web.Response(status=403,headers=HEAD)
                 sessions.dashboard[token]=ticket

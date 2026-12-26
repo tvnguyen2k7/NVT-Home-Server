@@ -41,13 +41,27 @@ test('reject non-HTTPS, missing secret or binding, and duplicate cookies',async(
   assert.equal(calls.at(-1)[1].headers.get('Cookie'),null);
 });
 
-test('Admin Dashboard read routes only and exact view query',async()=>{
+test('Admin Dashboard layout routes and exact view query',async()=>{
   const h={...edge,Cookie:'__Host-nvtadmin=abc; __Host-nvt22=forged'};
   assert.equal((await worker.fetch(new Request(url+'/dashboard?view=phone&ui=3',{headers:h}),env)).status,200);
   assert.equal(calls.at(-1)[0],'http://nvt-admin.internal/dashboard?view=phone&ui=3');
   assert.equal(calls.at(-1)[1].headers.get('Cookie'),'__Host-nvtadmin=abc');
-  for(const path of ['/dashboard?ticket=x','/dashboard?view=phone&view=wall','/profile?view=phone&ui=3','/api/bms?x=1','/camera.jpg']) {
+  for(const path of ['/dashboard?ticket=x','/dashboard?view=phone&view=wall','/profile?view=phone&ui=2','/api/bms?x=1','/camera.jpg']) {
     assert.equal((await worker.fetch(new Request(url+path,{headers:h}),env)).status,404);
   }
   assert.equal((await worker.fetch(new Request(url+'/lan/command',{method:'POST',headers:{...h,Origin:url},body:'{}'}),env)).status,404);
+});
+
+test('only authorized layout methods forwarded; same origin required',async()=>{
+  const h={...edge,Origin:url,Cookie:'__Host-nvtadmin=abc'};
+  for(const path of ['/profile?view=phone','/profile?view=phone&ui=3','/admin-layout-copy30?view=desktop']){
+    assert.equal((await worker.fetch(new Request(url+path,{method:'POST',headers:h,body:'{}'}),env)).status,200);
+    assert.equal(calls.at(-1)[0],'http://nvt-admin.internal'+path);
+  }
+  assert.equal((await worker.fetch(new Request(url+'/admin-layout-sources30?view=phone',{headers:h}),env)).status,200);
+  for(const path of ['/admin-layout-sources30?view=phone','/profile','/profile?view=phone&view=wall','/profile?view=phone&ui=2','/admin-layout-copy30?view=phone&ui=3','/lan/command']){
+    assert.equal((await worker.fetch(new Request(url+path,{method:'POST',headers:h,body:'{}'}),env)).status,404);
+  }
+  assert.equal((await worker.fetch(new Request(url+'/admin-layout-copy30?view=phone',{headers:h}),env)).status,404);
+  assert.equal((await worker.fetch(new Request(url+'/profile?view=phone',{method:'POST',headers:{...h,Origin:'https://evil.test'},body:'{}'}),env)).status,403);
 });

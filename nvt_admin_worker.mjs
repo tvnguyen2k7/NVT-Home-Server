@@ -8,16 +8,16 @@ export default {
     const ip = req.headers.get('CF-Connecting-IP');
     if (url.protocol !== 'https:' || !ip || ip.length > 64) return deny(403);
     if (!env.ADMIN_VPC || !/^[a-f0-9]{64}$/.test(env.ADMIN_EDGE_KEY || '')) return deny(503);
-    const routes = req.method === 'GET' ? ['/', '/admin','/dashboard','/me','/profile','/lan/state','/lan/solar','/api/bms','/api/health','/api/history','/mq-day.png','/mq-night.png'] :
-      req.method === 'POST' ? ['/login','/logout','/admin'] : [];
+    const routes = req.method === 'GET' ? ['/', '/admin','/dashboard','/me','/profile','/admin-layout-sources30','/lan/state','/lan/solar','/api/bms','/api/health','/api/history','/mq-day.png','/mq-night.png'] :
+      req.method === 'POST' ? ['/login','/logout','/admin','/profile','/admin-layout-copy30'] : [];
     if (!routes.includes(url.pathname) || url.search.length>128) return deny(404);
     if (url.search) {
       const params=url.searchParams, keys=[...params.keys()];
-      if (new Set(keys).size!==keys.length || !['/dashboard','/profile'].includes(url.pathname) ||
-          !keys.every(k=>k==='view'||(k==='ui'&&url.pathname==='/dashboard')) ||
+      if (new Set(keys).size!==keys.length || !['/dashboard','/profile','/admin-layout-sources30','/admin-layout-copy30'].includes(url.pathname) ||
+          !keys.every(k=>k==='view'||(k==='ui'&&['/dashboard','/profile'].includes(url.pathname))) ||
           !['phone','tablet','desktop','wall'].includes(params.get('view')) ||
           (params.has('ui')&&params.get('ui')!=='3')) return deny(404);
-    } else if(url.pathname==='/profile') return deny(404);
+    } else if(['/profile','/admin-layout-sources30','/admin-layout-copy30'].includes(url.pathname)) return deny(404);
     const origin = req.headers.get('Origin');
     if ((req.method === 'POST' || origin) && origin !== url.origin) return deny(403);
     const headers = new Headers({
