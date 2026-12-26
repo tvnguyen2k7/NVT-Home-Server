@@ -53,7 +53,7 @@ sudo python3 -I nvt_remote_admin.py status
 
 Nếu thiếu thư viện: `sudo apt-get install python3-aiohttp`.
 Cài đặt chỉ yêu cầu hostname Worker, mật khẩu Remote Admin riêng
-(tối thiểu 16 ký tự, nên dùng chuỗi ngẫu nhiên từ trình quản lý mật khẩu, không
+(từ 8 đến 128 ký tự, khuyến nghị chuỗi ngẫu nhiên từ 16 ký tự trở lên, không
 trùng mật khẩu Admin/Dashboard), khóa Authenticator riêng. Nhập mã 6 số để xác nhận.
 Sử dụng khóa theo thời gian, không chia sẻ khóa hoặc chụp ảnh gửi chat.
 Xác nhận YES; installer kiểm tra chứng chỉ thực tế, cài systemd service

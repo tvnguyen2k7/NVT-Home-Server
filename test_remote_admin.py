@@ -6,10 +6,10 @@ import time
 import unittest
 from unittest.mock import patch
 from aiohttp.test_utils import TestClient, TestServer
-from nvt_remote_admin import bridge, Sessions, otp_step, password_hash, permitted, COOKIE, source_bucket
+from nvt_remote_admin import bridge, Sessions, otp_step, password_hash, permitted, COOKIE, source_bucket, valid_password
 
 HOST='nvt-admin.example.workers.dev'
-PASSWORD='test-only-long-password'
+PASSWORD='eight123'
 SEED=base64.b32encode(b'01234567890123456789').decode()
 SOURCE='203.0.113.10'
 def code(step):
@@ -112,6 +112,16 @@ class RemoteAdmin(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(r.status,303)
         self.assertFalse(self.sessions.allowed('old-session'))
         self.assertTrue(self.sessions.allowed(r.cookies[COOKIE].value))
+    def test_password_length_boundaries(self):
+        for value in ('a'*8,'a'*128):
+            self.assertTrue(valid_password(value))
+        for value in ('a'*7,'a'*129,' '*8,None):
+            self.assertFalse(valid_password(value))
+    async def test_eight_character_password(self):
+        r=await self.client.get('/',headers=self.headers)
+        self.assertIn('minlength="8"',await r.text())
+        self.assertEqual((await self.login(password='a'*7)).status,401)
+        self.assertEqual((await self.login()).status,303)
     def test_totp(self):
         stamp=1700000000; step=stamp//30
         self.assertEqual(otp_step(SEED,code(step),-1,stamp),step)

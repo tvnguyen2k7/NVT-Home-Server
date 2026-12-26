@@ -37,7 +37,7 @@ input,button{box-sizing:border-box;width:100%;padding:12px;margin:8px 0 16px;fon
 button{background:#78e7d2;color:#062330;font-weight:bold}
 p{color:#fbcaa1}</style><form action="/login" method="post">
 <h1>NVT Remote Admin</h1><p>Đăng nhập riêng, sau đó dùng mật khẩu Admin TX3 hiện tại.</p>
-<label>Mật khẩu Remote Admin<input name="password" type="password" autocomplete="current-password" required minlength="16" maxlength="128"></label>
+<label>Mật khẩu Remote Admin<input name="password" type="password" autocomplete="current-password" required minlength="8" maxlength="128"></label>
 <label>Mã Authenticator<input name="otp" autocomplete="one-time-code" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" required></label>
 <button>Tiếp tục</button><p role="alert">MESSAGE</p></form></html>"""
 UNIT_TEXT = """[Unit]
@@ -82,6 +82,9 @@ def atomic(path, value, mode=0o600):
                 os.close(fd)
         finally:
             Path(f.name).unlink(missing_ok=True)
+
+def valid_password(value):
+    return isinstance(value,str) and 8<=len(value)<=128 and bool(value.strip())
 
 def password_hash(value, salt):
     return hashlib.pbkdf2_hmac('sha256', value.encode(), salt, 600000).hex()
@@ -138,7 +141,7 @@ class Sessions:
                 return 429, None
             self.attempts.append([now,key])
             atomic(self.rate_path,json.dumps(self.attempts))
-            if not isinstance(password,str) or not 16<=len(password)<=128:
+            if not valid_password(password):
                 return 401, None
             # Always hash a correctly-sized password before checking OTP.
             # Do not expose an OTP-validity timing oracle.
@@ -288,8 +291,8 @@ def install():
     dashboard_host = json.loads(Path('/etc/nvt-cloud/access').read_text())['host']
     if (not re.fullmatch(r'[a-z0-9-]+\.[a-z0-9-]+\.workers\.dev',host) or host==dashboard_host):
         raise SystemExit('Invalid or shared Admin/Dashboard hostname')
-    pw = getpass.getpass('New Remote Admin password (16–128 chars; unique, random recommended): ')
-    if not 16<=len(pw)<=128 or not pw.strip() or pw!=getpass.getpass('Confirm password: '):
+    pw = getpass.getpass('New Remote Admin password (8–128 chars; unique, random 16+ recommended): ')
+    if not valid_password(pw) or pw!=getpass.getpass('Confirm password: '):
         raise SystemExit('Password mismatch/length')
     admin_auth = (ROOT/'admin.auth').read_bytes()
     if len(admin_auth)!=48:
