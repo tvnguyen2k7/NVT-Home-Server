@@ -245,10 +245,31 @@ def validate():
         need(c.getresponse().status==401,'Check NVT UI3 port 8446')
     finally:c.close()
     return old,patch(old),ip,hashlib.sha256(cert).hexdigest()
+def ask(prompt,hidden=False):
+    while True:
+        try:
+            if hidden:
+                value=getpass.getpass(prompt)
+            else:
+                print(prompt,end='',flush=True)
+                raw=sys.stdin.buffer.readline()
+                if not raw:raise EOFError
+                value=raw.rstrip(b'\r\n').decode('ascii')
+            if value.isascii() and value.isprintable():return value
+        except UnicodeDecodeError:pass
+        except EOFError:raise SystemExit('Input closed')
+        print('Invalid input. Switch to English keyboard and retry (ASCII only).')
+
+def worker_host():
+    while True:
+        host=ask('Worker hostname (example: nvthome.example.workers.dev): ').strip().lower()
+        if HOST.fullmatch(host):return host
+        print('Expected <worker>.<account>.workers.dev without https:// or path.')
+
 def access_input():
-    team=input('Zero Trust team (phần trước .cloudflareaccess.com): ').strip().lower()
-    aud=input('Access Application Audience (AUD): ').strip()
-    emails=[x.strip().lower() for x in input('Email được phép, cách nhau bằng dấu phẩy: ').split(',')]
+    team=ask('Zero Trust team (phần trước .cloudflareaccess.com): ').strip().lower()
+    aud=ask('Access Application Audience (AUD): ').strip()
+    emails=[x.strip().lower() for x in ask('Email được phép, cách nhau bằng dấu phẩy: ').split(',')]
     need(re.fullmatch('[a-z0-9-]{1,63}',team) and re.fullmatch('[a-fA-F0-9]{64}',aud) and all(re.fullmatch(r'[^@\s]+@[^@\s]+',e) for e in emails),'Thông tin Access không hợp lệ')
     return dict(iss='https://'+team+'.cloudflareaccess.com',aud=aud,emails=emails)
 def packages():
@@ -268,13 +289,12 @@ def packages():
     return binary
 def install():
     old,new,ip,cert=validate()
-    host=input('Tên Worker, ví dụ nvt-home.tvnguyen2k7.workers.dev: ').lower().strip()
-    need(HOST.fullmatch(host),'Cần tên Worker riêng, không thêm https://')
+    host=worker_host()
     need(sys.stdin.isatty(),'Use interactive SSH')
-    token=getpass.getpass('Tunnel token (chỉ dán chuỗi token, không dán cả lệnh): ').strip()
+    token=ask('Tunnel token (hidden, paste token only): ',hidden=True)
     need(re.fullmatch('[A-Za-z0-9_+=/-]{80,4096}',token),'Token format')
     cfg=dict(host=host,ip=ip,cert=cert,secret=secrets.token_hex(32),emails=[],aud='',iss='https://disabled.cloudflareaccess.com')
-    need(input('Install cloudflared and restart Admin? YES: ').strip()=='YES','Cancelled')
+    need(ask('Install cloudflared and restart Admin? YES: ').strip()=='YES','Cancelled')
     binary=packages()
     need(ADMIN.read_bytes()==old,'Admin changed')
     BASE.mkdir(mode=0o700)
@@ -377,8 +397,8 @@ Tùy chọn khi Dashboard Cloudflare thiếu giao diện gắn VPC:
   Chỉ deploy tên Worker mới đã tạo. Kiểm tra lại Access sau deploy.
 """
 def export():
-    host=input('Worker hostname: ').strip().lower()
-    sid=input('VPC Service UUID: ').strip()
+    host=ask('Worker hostname: ').strip().lower()
+    sid=ask('VPC Service UUID: ').strip()
     need(HOST.fullmatch(host) and re.fullmatch('[a-fA-F0-9-]{32,36}',sid),'Check host/UUID')
     path=Path('nvt-worker')
     path.mkdir()
@@ -407,6 +427,6 @@ def main():
             put(BASE/'access',json.dumps(cfg))
             if not (ROOT/'cloud31.off').exists():system('restart','nvt-cloud.service')
         elif op=='rollback':
-            if input('Rollback Cloudflare and restart Admin? YES: ').strip()=='YES':rollback()
+            if ask('Rollback Cloudflare and restart Admin? YES: ').strip()=='YES':rollback()
         else:raise SystemExit('See guide')
 if __name__=='__main__':main()
