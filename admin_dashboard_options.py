@@ -1,6 +1,7 @@
 """Add Dashboard account chooser and admin-only layout copy to installed UI3.
-Run: sudo python3 -I admin_dashboard_options.py [--check|--rollback]
+Run: sudo python3 -I admin_dashboard_options.py [--check|--rollback] [--yes]
 """
+import argparse
 import ast
 import fcntl
 import io
@@ -238,7 +239,27 @@ def restart(ip,installed):
             pass
     raise RuntimeError('Health check failed')
 
-def deploy(mode):
+def confirm_install(undo, yes=False, stream=None):
+    if yes:
+        return True
+    print(('Rollback' if undo else 'Install')+' and restart NVT services? Type YES: ',end='',flush=True)
+    # Compare bytes directly: a Windows SSH terminal may send non-UTF-8
+    # bytes. Invalid input is not consent and must never cause a traceback.
+    stream=sys.stdin.buffer if stream is None else stream
+    return stream.readline(64).rstrip(b'\r\n')==b'YES'
+
+def parse_args(argv):
+    parser=argparse.ArgumentParser(description=__doc__)
+    mode=parser.add_mutually_exclusive_group()
+    mode.add_argument('--check',action='store_true',help='Check compatibility only')
+    mode.add_argument('--rollback',action='store_true',help='Restore previous application code')
+    parser.add_argument('--yes',action='store_true',help='Explicitly confirm installation or rollback and service restart')
+    args=parser.parse_args(argv)
+    if args.check and args.yes:
+        parser.error('--yes is only for installation or rollback')
+    return ('--check' if args.check else '--rollback' if args.rollback else ''),args.yes
+
+def deploy(mode,yes=False):
     paths=[ROOT/'lan.py',ROOT/'admin.py']
     for p in paths:
         ensure(p.resolve()==p and p.stat().st_uid==0 and not p.stat().st_mode&0o022,'Check '+str(p))
@@ -256,7 +277,8 @@ def deploy(mode):
         ensure(not BACK.exists() and all(new[p]!=old[p] for p in paths),'Bản cài không đồng nhất hoặc có backup cũ')
     if mode=='--check':
         return print('Compatible. No files changed.')
-    if input(('Rollback' if undo else 'Install')+' and restart NVT services? Type YES: ')!='YES':return
+    if not confirm_install(undo,yes):
+        return print('Cancelled. No files changed.')
     ensure(all(p.read_bytes()==old[p] for p in paths),'Files changed; stopped')
     if not undo:
         BACK.mkdir(mode=0o700)
@@ -273,7 +295,8 @@ def deploy(mode):
     print('NVT ADMIN DASHBOARD OK')
 
 if __name__=='__main__':
-    ensure(sys.argv[1:] in ([],['--check'],['--rollback']) and os.geteuid()==0,'Use sudo; optional --check or --rollback')
+    mode,yes=parse_args(sys.argv[1:])
+    ensure(os.geteuid()==0,'Use sudo')
     with open('/root/.nvt-cloud.lock','a') as lock:
         fcntl.flock(lock,fcntl.LOCK_EX)
-        deploy(next(iter(sys.argv[1:]),''))
+        deploy(mode,yes)

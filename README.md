@@ -257,10 +257,10 @@ Dành cho TX3 đã cài UI3, `dashboard_views.py` và `admin_home.py`. Chỉ vá
 cd ~/NVT-Home-Server
 git pull --ff-only
 sudo python3 -I admin_dashboard_options.py --check
-sudo python3 -I admin_dashboard_options.py
+sudo python3 -I admin_dashboard_options.py --yes
 ```
 
-Nhập `YES` khi bộ cài báo tương thích. Dịch vụ NVT và Admin khởi động lại; nên thực hiện khi không có tác vụ tự động quan trọng đang chạy. Bộ cài tự hoàn tác mã nếu kiểm tra khởi động thất bại.
+Chỉ chạy lệnh cài đặt sau khi kiểm tra tương thích thành công. Tham số `--yes` xác nhận cài đặt và khởi động lại dịch vụ, không cần nhập YES qua terminal. Dịch vụ NVT và Admin khởi động lại; nên thực hiện khi không có tác vụ tự động quan trọng đang chạy. Bộ cài tự hoàn tác mã nếu kiểm tra khởi động thất bại.
 
 - Admin → Về Dashboard → **Tiếp tục Dashboard admin** (không nhập lại mật khẩu) hoặc **Đăng nhập tài khoản khác** (mở trang đăng nhập Dashboard, kết thúc phiên Dashboard hiện tại trên trình duyệt này).
 - Dashboard admin → **Sao chép bố cục** ở thanh đầu trang → chọn loại màn hình → chọn tài khoản nguồn, ví dụ `nvthiem` → xác nhận. Chỉ tài khoản admin có chức năng này. Danh sách chỉ hiện tài khoản có bố cục đã lưu hợp lệ cho loại màn hình đã chọn.

@@ -1,5 +1,7 @@
 """Tests for the incremental patch, not a substitute for TX3 UI3 preflight."""
 import asyncio
+import contextlib
+import io
 import json
 import tempfile
 import unittest
@@ -61,6 +63,15 @@ class PatchTests(unittest.TestCase):
                 self.assertEqual(patch.build('admin.py',new),new)
                 self.assertIn("if action=='adminOther30':",new.decode())
 
+    def test_terminal_confirmation(self):
+        self.assertEqual(patch.parse_args(['--yes']),('',True))
+        self.assertEqual(patch.parse_args(['--check']),('--check',False))
+        self.assertEqual(patch.parse_args(['--rollback','--yes']),('--rollback',True))
+        # Explicit flag does not attempt to decode/read terminal input.
+        self.assertTrue(patch.confirm_install(False,True,stream=object()))
+        with contextlib.redirect_stdout(io.StringIO()):
+            for data,expected in [(b'YES\n',True),(b'YES\r\n',True),(b'YES\xff\n',False),(b'\xff',False),(b'no\n',False),(b'',False)]:
+                self.assertEqual(patch.confirm_install(False,False,io.BytesIO(data)),expected)
     def test_render_admin_only(self):
         scope={}
         exec(patch.build('lan.py',LAN_FIXTURE.encode()),scope)
