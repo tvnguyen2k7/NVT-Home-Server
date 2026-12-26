@@ -248,3 +248,23 @@ Luồng riêng: Dashboard HTTPS (tài khoản NVT) → NVT Home Server GET /api/
 Lấy dữ liệu khi widget hiển thị khoảng mỗi 1 giây; các client dùng chung cache TX3, không gửi yêu cầu BLE mới. Khi mất liên lạc, không hiển thị số 0 giả. SOC tổng chỉ khi đủ pack, cùng nhóm song song đã xác nhận hoặc một pack. Nếu chưa xác nhận nhóm nhiều pack, vẫn xem từng pack nhưng không suy đoán SOC tổng. Đơn vị năng lượng là ước tính từ BMS; tốc độ thực phụ thuộc chu kỳ BLE và mạng.
 
 Gỡ widget khỏi bố cục trước khi hoàn tác. Dùng `sudo python3 -I install_bms_widget.py --rollback`; giữ token đọc BMS để không ảnh hưởng các ứng dụng khác. Biện pháp kiểm thử giả lập không xác nhận phiên bản UI3 cài thực tế hoặc kết nối phần cứng.
+
+### Dashboard admin · Lựa chọn tài khoản và sao chép bố cục
+
+Dành cho TX3 đã cài UI3, `dashboard_views.py` và `admin_home.py`. Chỉ vá hai dịch vụ hiện có; không cài đè UI3, không sửa firmware ESP32 hoặc BMS Monitor.
+
+```bash
+cd ~/NVT-Home-Server
+git pull --ff-only
+sudo python3 -I admin_dashboard_options.py --check
+sudo python3 -I admin_dashboard_options.py
+```
+
+Nhập `YES` khi bộ cài báo tương thích. Dịch vụ NVT và Admin khởi động lại; nên thực hiện khi không có tác vụ tự động quan trọng đang chạy. Bộ cài tự hoàn tác mã nếu kiểm tra khởi động thất bại.
+
+- Admin → Về Dashboard → **Tiếp tục Dashboard admin** (không nhập lại mật khẩu) hoặc **Đăng nhập tài khoản khác** (mở trang đăng nhập Dashboard, kết thúc phiên Dashboard hiện tại trên trình duyệt này).
+- Dashboard admin → **Sao chép bố cục** ở thanh đầu trang → chọn loại màn hình → chọn tài khoản nguồn, ví dụ `nvthiem` → xác nhận. Chỉ tài khoản admin có chức năng này. Danh sách chỉ hiện tài khoản có bố cục đã lưu hợp lệ cho loại màn hình đã chọn.
+- Sao chép tab và lưới widget sang hồ sơ admin riêng, giữ nguyên cài đặt, thời gian chờ, quyền và dữ liệu tài khoản nguồn. Lặp lại với từng loại màn hình nếu muốn đồng bộ cả bốn bố cục. Tránh thực hiện khi đang chỉnh sửa hoặc chờ lưu; các phiên bản bố cục khác nhau sẽ báo xung đột.
+- Bản sao bố cục admin trước lần sao chép gần nhất được lưu bên TX3; không có nút hoàn tác bố cục trên giao diện ở bản này. Có thể hoàn tác **mã ứng dụng** bằng `sudo python3 -I admin_dashboard_options.py --rollback` nếu chưa áp dụng bản vá khác sau đó. Hoàn tác mã không hoàn tác dữ liệu bố cục đã sao chép.
+
+Kiểm thử logic bằng `python3 -m unittest test_admin_dashboard_options -v` (cần aiohttp), cú pháp JavaScript bằng Node; chưa xác minh bản UI3 đang chạy trên TX3 thực tế. Nếu `--check` báo không tương thích, dừng tại đó và gửi lỗi để điều chỉnh bộ cài.
