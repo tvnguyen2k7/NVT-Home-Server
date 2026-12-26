@@ -5,8 +5,8 @@ export default {
     const deny = status => new Response('NVT Remote Admin: '+status, {
       status, headers: {'Cache-Control':'no-store','X-Content-Type-Options':'nosniff'}
     });
-    const jwt = req.headers.get('Cf-Access-Jwt-Assertion');
-    if (url.protocol !== 'https:' || !jwt) return deny(403);
+    const ip = req.headers.get('CF-Connecting-IP');
+    if (url.protocol !== 'https:' || !ip || ip.length > 64) return deny(403);
     if (!env.ADMIN_VPC || !/^[a-f0-9]{64}$/.test(env.ADMIN_EDGE_KEY || '')) return deny(503);
     const routes = req.method === 'GET' ? ['/', '/admin'] :
       req.method === 'POST' ? ['/login','/logout','/admin'] : [];
@@ -14,7 +14,7 @@ export default {
     const origin = req.headers.get('Origin');
     if ((req.method === 'POST' || origin) && origin !== url.origin) return deny(403);
     const headers = new Headers({
-      'X-NVT-Admin-JWT': jwt, 'X-NVT-Admin-Edge': env.ADMIN_EDGE_KEY,
+      'X-NVT-Admin-IP': ip, 'X-NVT-Admin-Edge': env.ADMIN_EDGE_KEY,
       'X-NVT-Admin-Site': url.hostname, 'X-NVT-Admin-Origin': origin || ''
     });
     if (req.headers.has('Content-Type')) headers.set('Content-Type',req.headers.get('Content-Type'));

@@ -1,7 +1,6 @@
 """Independent, opt-in Admin gateway for the existing NVT Cloud VPC tunnel."""
 import asyncio
 import base64
-import collections
 import getpass
 import hashlib
 import hmac
@@ -38,7 +37,7 @@ input,button{box-sizing:border-box;width:100%;padding:12px;margin:8px 0 16px;fon
 button{background:#78e7d2;color:#062330;font-weight:bold}
 p{color:#fbcaa1}</style><form action="/login" method="post">
 <h1>NVT Remote Admin</h1><p>Đăng nhập riêng, sau đó dùng mật khẩu Admin TX3 hiện tại.</p>
-<label>Mật khẩu Remote Admin<input name="password" type="password" autocomplete="current-password" required maxlength="128"></label>
+<label>Mật khẩu Remote Admin<input name="password" type="password" autocomplete="current-password" required minlength="16" maxlength="128"></label>
 <label>Mã Authenticator<input name="otp" autocomplete="one-time-code" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" required></label>
 <button>Tiếp tục</button><p role="alert">MESSAGE</p></form></html>"""
 UNIT_TEXT = """[Unit]
@@ -102,70 +101,60 @@ def otp_step(seed, code, last, now=None):
             return candidate
     return None
 
-class Access:
-    def __init__(self, cfg):
-        import jwt
-        self.cfg = cfg
-        self.jwk = jwt.PyJWKClient(cfg['iss']+'/cdn-cgi/access/certs', timeout=6)
-        self.lock = asyncio.Lock()
-        self.cache = None
-
-    async def verify(self, token):
-        import jwt
-        if not token or len(token)>12288:
-            return None
-        digest = hashlib.sha256(token.encode()).digest()
-        async with self.lock:
-            if self.cache and self.cache[0] == digest and time.time() < self.cache[1]:
-                return self.cache[2]
-            try:
-                key = await asyncio.to_thread(self.jwk.get_signing_key_from_jwt, token)
-                claims = jwt.decode(token,key.key,algorithms=['RS256'],issuer=self.cfg['iss'],
-                                    audience=self.cfg['aud'],options={'require':['exp','iss','aud','email','sub']})
-                email = claims['email'].lower()
-                if email not in self.cfg['emails']:
-                    return None
-                identity = (email, claims['sub'])
-                self.cache = (digest,min(time.time()+30,claims['exp']),identity)
-                return identity
-            except Exception:
-                return None
+def source_bucket(ip):
+    address = ipaddress.ip_address(ip)
+    if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped:
+        address = address.ipv4_mapped
+    if isinstance(address, ipaddress.IPv6Address):
+        return str(ipaddress.ip_network((address,64),strict=False))
+    return str(address)
 
 class Sessions:
+    """Public login, with durable per-source and global throttling."""
     def __init__(self, cfg, state):
         self.cfg, self.state = cfg, state
+        self.rate_path = state.with_name('login-attempts.json')
         self.live = {}
-        self.attempts = collections.deque()
         self.lock = asyncio.Lock()
-        # Persist consumed TOTP step to survive a process restart.
+        # Rate records contain only keyed hashes of source buckets, not raw IPs.
+        self.attempts = json.loads(self.rate_path.read_text()) if self.rate_path.exists() else []
+        if (not isinstance(self.attempts,list) or len(self.attempts)>20 or
+            any(not isinstance(v,list) or len(v)!=2 or type(v[0]) not in (int,float) or
+                not isinstance(v[1],str) or not re.fullmatch('[a-f0-9]{64}',v[1]) for v in self.attempts)):
+            raise ValueError('Invalid login throttle state')
         self.last = int(state.read_text()) if state.exists() else cfg['enrolled_step']
         self.last = max(self.last, cfg['enrolled_step'])
-    async def login(self, password, code, identity):
+    async def login(self, password, code, source):
+        # Do not let a public request queue accumulate expensive password hashes.
+        if self.lock.locked():
+            return 429, None
         async with self.lock:
-            now = time.monotonic()
-            while self.attempts and now-self.attempts[0]>=60:
-                self.attempts.popleft()
-            if len(self.attempts)>=5:
+            now = time.time()
+            key = hmac.new(bytes.fromhex(self.cfg['edge']),source_bucket(source).encode(),'sha256').hexdigest()
+            # Keep at most 20 admitted attempts globally in the last minute and
+            # 5 per IPv4 address/IPv6 /64. Persist before hashing; restart is not a reset.
+            self.attempts = [v for v in self.attempts if now-v[0]<60]
+            if len(self.attempts)>=20 or sum(v[1]==key for v in self.attempts)>=5:
                 return 429, None
-            self.attempts.append(now)
-            if not isinstance(password,str) or not 12<=len(password)<=128:
+            self.attempts.append([now,key])
+            atomic(self.rate_path,json.dumps(self.attempts))
+            if not isinstance(password,str) or not 16<=len(password)<=128:
                 return 401, None
+            # Always hash a correctly-sized password before checking OTP.
+            # Do not expose an OTP-validity timing oracle.
             digest = await asyncio.to_thread(password_hash,password,bytes.fromhex(self.cfg['salt']))
-            if not hmac.compare_digest(digest,self.cfg['password_hash']):
-                return 401, None
             step = otp_step(self.cfg['seed'],code,self.last)
-            if step is None:
+            if not hmac.compare_digest(digest,self.cfg['password_hash']) or step is None:
                 return 401, None
             atomic(self.state,str(step))
             self.last = step
-            self.live.clear()  # One administrative browser at a time.
+            self.live.clear()
             token = secrets.token_urlsafe(32)
-            self.live[token] = (identity, now+1800)
-            self.attempts.clear()
+            self.live[token] = time.monotonic()+1800
+            print('Remote Admin login accepted',flush=True)
             return 200, token
-    def allowed(self, token, identity):
-        value = self.live.get(token)
-        return bool(value and value[0]==identity and value[1]>time.monotonic())
+    def allowed(self, token):
+        return self.live.get(token,0)>time.monotonic()
 
 def redirect(path):
     return web.Response(status=303,headers={**HEAD,'Location':path})
@@ -185,7 +174,7 @@ def permitted(data):
         return data.get('op') in {'start','restart','auto'}
     return True
 
-def bridge(cfg, auth, sessions, upstream=None):
+def bridge(cfg, sessions, upstream=None):
     app = web.Application(client_max_size=100000)
     base = 'https://'+cfg['ip']+':8445'
     pin = Fingerprint(bytes.fromhex(cfg['cert']))
@@ -210,31 +199,32 @@ def bridge(cfg, auth, sessions, upstream=None):
         origin = h.get('X-NVT-Admin-Origin','')
         if (post or origin) and origin!='https://'+cfg['host']:
             return web.Response(status=403,headers=HEAD)
-        identity = await auth.verify(h.get('X-NVT-Admin-JWT',''))
-        if not identity:
+        try:
+            source = str(ipaddress.ip_address(h.get('X-NVT-Admin-IP','')))
+        except ValueError:
             return web.Response(status=403,headers=HEAD)
         token = req.cookies.get(COOKIE,'')
         if req.path=='/':
-            return redirect('/admin') if sessions.allowed(token,identity) else login_page()
+            return redirect('/admin') if sessions.allowed(token) else login_page()
         if req.path=='/login':
             if req.content_type!='application/x-www-form-urlencoded':
                 return web.Response(status=415,headers=HEAD)
             form = await req.post()
             if set(form)!={'password','otp'} or len(form)!=2:
                 return web.Response(status=400,headers=HEAD)
-            status, new = await sessions.login(form['password'],form['otp'],identity)
+            status, new = await sessions.login(form['password'],form['otp'],source)
             if not new:
                 return login_page('Thử lại sau 60 giây.' if status==429 else 'Sai mật khẩu hoặc mã 2FA; hãy dùng mã mới.',status)
             response = redirect('/admin')
             response.set_cookie(COOKIE,new,max_age=1800,path='/',secure=True,httponly=True,samesite='Strict')
             return response
         if req.path=='/logout':
-            if sessions.allowed(token,identity):
+            if sessions.allowed(token):
                 sessions.live.pop(token,None)
             response = redirect('/')
             response.set_cookie(COOKIE,'',max_age=0,path='/',secure=True,httponly=True,samesite='Strict')
             return response
-        if not sessions.allowed(token,identity):
+        if not sessions.allowed(token):
             return web.json_response({'error':'Phiên Remote Admin hết hạn. Mở lại / để đăng nhập.'},status=401,headers=HEAD) if post else redirect('/')
         data = None
         if post:
@@ -250,7 +240,7 @@ def bridge(cfg, auth, sessions, upstream=None):
             status, headers, body = await (upstream or forward)(req,data)
             if 300<=status<400:
                 return web.Response(status=502,headers=HEAD)
-            if not sessions.allowed(token,identity):
+            if not sessions.allowed(token):
                 return web.Response(status=401,headers=HEAD)
             out = dict(HEAD)
             for k in ('Content-Type','Content-Security-Policy','Content-Disposition'):
@@ -294,29 +284,26 @@ def install():
     ip = str(ipaddress.IPv4Address(json.loads((ROOT/'nvt.json').read_text())['ip']))
     cert = hashlib.sha256(ssl.PEM_cert_to_DER_cert((ROOT/'dashboard.crt').read_text())).hexdigest()
     probe(ip,cert)
-    import jwt
     host = input('Admin Worker hostname (nvt-admin.ACCOUNT.workers.dev): ').strip().lower()
-    team = input('Cloudflare Access team: ').strip().lower()
-    aud = input('Admin Access application AUD: ').strip()
-    email = input('Admin Access email: ').strip().lower()
     dashboard_host = json.loads(Path('/etc/nvt-cloud/access').read_text())['host']
-    if (not re.fullmatch(r'[a-z0-9-]+\.[a-z0-9-]+\.workers\.dev',host)
-        or host==dashboard_host or not re.fullmatch('[a-z0-9-]{1,63}',team)
-        or not re.fullmatch('[a-fA-F0-9]{64}',aud) or not re.fullmatch(r'[^@\s]+@[^@\s]+',email)):
-        raise SystemExit('Invalid or shared Admin/Dashboard configuration')
-    dashboard_aud = json.loads(Path('/etc/nvt-cloud/access').read_text()).get('aud')
-    if aud==dashboard_aud:
-        raise SystemExit('Admin must use a separate Access application.')
-    pw = getpass.getpass('New Remote Admin password (12–128 chars): ')
-    if not 12<=len(pw)<=128 or pw!=getpass.getpass('Confirm password: '):
+    if (not re.fullmatch(r'[a-z0-9-]+\.[a-z0-9-]+\.workers\.dev',host) or host==dashboard_host):
+        raise SystemExit('Invalid or shared Admin/Dashboard hostname')
+    pw = getpass.getpass('New Remote Admin password (16–128 chars; unique, random recommended): ')
+    if not 16<=len(pw)<=128 or not pw.strip() or pw!=getpass.getpass('Confirm password: '):
         raise SystemExit('Password mismatch/length')
+    admin_auth = (ROOT/'admin.auth').read_bytes()
+    if len(admin_auth)!=48:
+        raise SystemExit('Unsupported admin.auth format')
+    if (pw==json.loads((ROOT/'nvt.json').read_text())['password'] or
+        hmac.compare_digest(password_hash(pw,admin_auth[:16]),admin_auth[16:].hex())):
+        raise SystemExit('Choose a password distinct from existing Admin/Dashboard passwords')
     seed = base64.b32encode(secrets.token_bytes(20)).decode()
     print('Authenticator: add time-based account NVT Remote Admin with this secret (keep private):',seed)
     step = otp_step(seed,getpass.getpass('Authenticator 6 digits: '),-1)
     if step is None:
         raise SystemExit('Invalid OTP; check clock')
     salt = secrets.token_bytes(16)
-    cfg = dict(host=host,iss='https://'+team+'.cloudflareaccess.com',aud=aud,emails=[email],
+    cfg = dict(host=host,mode='personal',
                ip=ip,cert=cert,edge=secrets.token_hex(32),seed=seed,enrolled_step=step,
                salt=salt.hex(),password_hash=password_hash(pw,salt))
     if input('Install isolated bridge only? Type YES: ')!='YES':
@@ -367,7 +354,9 @@ def rollback():
 def main():
     if sys.argv[1:]==['serve']:
         cfg = json.loads((Path(os.environ['CREDENTIALS_DIRECTORY'])/'config').read_text())
-        web.run_app(bridge(cfg,Access(cfg),Sessions(cfg,STATE/'last-otp')),host='127.0.0.1',port=PORT,access_log=None,print=None)
+        if cfg.get('mode')!='personal':
+            raise SystemExit('Configuration is not Personal mode. Roll back and reinstall from LAN.')
+        web.run_app(bridge(cfg,Sessions(cfg,STATE/'last-otp')),host='127.0.0.1',port=PORT,access_log=None,print=None)
         return
     if os.geteuid():
         raise SystemExit('Run with sudo')
@@ -378,12 +367,15 @@ def main():
             print(unit,flush=True)
             subprocess.run(['systemctl','is-active',unit],check=False)
         if (BASE/'config.json').exists():
-            print('Remote Admin:',json.loads((BASE/'config.json').read_text())['host'])
+            cfg = json.loads((BASE/'config.json').read_text())
+            print('Remote Admin:',cfg['host'],'mode:',cfg.get('mode','Access (old)'))
+    elif sys.argv[1:]==['secret']:
+        print(json.loads((BASE/'config.json').read_text())['edge'])
     elif sys.argv[1:]==['rollback']:
         if input('Remove Remote Admin only? Type YES: ')=='YES':
             rollback()
     else:
-        raise SystemExit('sudo python3 -I nvt_remote_admin.py install|status|rollback')
+        raise SystemExit('sudo python3 -I nvt_remote_admin.py install|status|secret|rollback')
 
 if __name__=='__main__':
     main()
