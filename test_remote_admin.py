@@ -1,14 +1,16 @@
 import base64
 import hmac
+import json
 import pathlib
 import tempfile
 import time
 import unittest
 from unittest.mock import patch
 from aiohttp.test_utils import TestClient, TestServer
-from nvt_remote_admin import bridge, Sessions, otp_step, password_hash, permitted, COOKIE, source_bucket, valid_password
+from nvt_remote_admin import bridge, Sessions, otp_step, password_hash, permitted, COOKIE, source_bucket, valid_password, remote_admin_html, dashboard_host_for, upgrade
 
 HOST='nvt-admin.example.workers.dev'
+DASHBOARD='nvt-home.example.workers.dev'
 PASSWORD='eight123'
 SEED=base64.b32encode(b'01234567890123456789').decode()
 SOURCE='203.0.113.10'
@@ -20,14 +22,14 @@ class RemoteAdmin(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.tmp=tempfile.TemporaryDirectory()
         self.state=pathlib.Path(self.tmp.name)/'last'
-        self.cfg=dict(host=HOST,edge='a'*64,ip='192.168.1.20',cert='b'*64,seed=SEED,
+        self.cfg=dict(host=HOST,dashboard_host=DASHBOARD,edge='a'*64,ip='192.168.1.20',cert='b'*64,seed=SEED,
                       enrolled_step=-1,salt='00'*16,password_hash=password_hash(PASSWORD,bytes(16)))
         self.sessions=Sessions(self.cfg,self.state)
         self.called=[]
         async def upstream(req,data):
             self.called.append((req.method,data))
             if req.method=='GET':
-                return 200,{'Content-Type':'text/html','Content-Security-Policy':"script-src 'nonce-test'"},b'<html><p>Admin</p></html>'
+                return 200,{'Content-Type':'text/html','Content-Security-Policy':"script-src 'nonce-test'"},b'<html><p>Admin</p><script>function leave(){run("adminHome29",{})}</script></html>'
             return 200,{'Content-Type':'application/json'},b'{"ok":true}'
         self.client=TestClient(TestServer(bridge(self.cfg,self.sessions,upstream)))
         await self.client.start_server()
@@ -72,8 +74,11 @@ class RemoteAdmin(unittest.IsolatedAsyncioTestCase):
         r=await self.client.get('/admin',headers=h)
         self.assertEqual(r.status,200)
         self.assertIn("nonce-test",r.headers['Content-Security-Policy'])
-        self.assertIn('Thoat Remote Admin',await r.text())
-        for d in [{'action':'cloud31','enable':False},{'action':'ops4'},{'action':'tool','id':'tailscaled','op':'stop'}]:
+        html=await r.text()
+        self.assertIn('Thoat Remote Admin',html)
+        self.assertIn('function leave(){location.assign("https://'+DASHBOARD+'/");return;',html)
+        self.assertIn('href="https://'+DASHBOARD+'/"',html)
+        for d in [{'action':'cloud31','enable':False},{'action':'ops4'},{'action':'adminHome29'},{'action':'adminOther30'},{'action':'tool','id':'tailscaled','op':'stop'}]:
             self.assertEqual((await self.client.post('/admin',headers=h,json=d)).status,403)
         data={'action':'tool','id':'tailscaled','op':'restart','password':'local-admin'}
         self.assertEqual((await self.client.post('/admin',headers=h,json=data)).status,200)
@@ -129,3 +134,39 @@ class RemoteAdmin(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(otp_step(SEED,'abc',-1,stamp))
         rfc_seed=base64.b32encode(b'12345678901234567890').decode()
         self.assertEqual(otp_step(rfc_seed,'287082',-1,59),1)
+
+class DashboardNavigation(unittest.TestCase):
+    def test_configured_dashboard_only_not_lan_ticket(self):
+        body=(b'<html><script>function leave(){if(!password||busy)return;run("adminHome29",{})}'
+              b"el('url22').href='https://'+location.hostname+':8446/';</script></html>")
+        out=remote_admin_html(body,{'host':HOST,'dashboard_host':DASHBOARD})
+        self.assertIn(b'function leave(){location.assign("https://nvt-home.example.workers.dev/");return;',out)
+        self.assertIn(b"el('url22').href='https://nvt-home.example.workers.dev/';",out)
+        self.assertNotIn(b':8446/',out)
+        for bad in ('https://bad.example',HOST,'x.example.workers.dev/path','x.example.workers.dev"'):
+            with self.assertRaises(ValueError):
+                dashboard_host_for(HOST,bad)
+    def test_upgrade_preserves_credentials_and_restores_on_failure(self):
+        from unittest.mock import Mock
+        with tempfile.TemporaryDirectory() as tmp:
+            root=pathlib.Path(tmp)
+            cfg_path=root/'config.json'
+            code=root/'code'
+            unit=root/'unit'
+            cloud=root/'cloud'
+            config=dict(host=HOST,mode='personal',edge='a'*64,seed=SEED,ip='192.168.1.20',
+                        cert='b'*64,salt='00'*16,password_hash='unchanged',enrolled_step=14)
+            cfg_path.write_text(json.dumps(config));code.write_text('old');unit.write_text('unit')
+            cloud.write_text(json.dumps({'host':DASHBOARD}))
+            with patch.multiple('nvt_remote_admin',BASE=root,CODE=code,UNIT=unit,CLOUD_CONFIG=cloud,
+                                probe=Mock(),system=Mock(),gateway_probe=Mock()),patch('builtins.input',return_value='YES'):
+                upgrade()
+                self.assertEqual(json.loads(cfg_path.read_text()),{**config,'dashboard_host':DASHBOARD})
+                self.assertIn('def upgrade()',code.read_text())
+            cfg_path.write_text(json.dumps(config));code.write_text('old')
+            with patch.multiple('nvt_remote_admin',BASE=root,CODE=code,UNIT=unit,CLOUD_CONFIG=cloud,
+                                probe=Mock(),system=Mock(),gateway_probe=Mock(side_effect=RuntimeError('fail'))),patch('builtins.input',return_value='YES'):
+                with self.assertRaises(RuntimeError):
+                    upgrade()
+                self.assertEqual(json.loads(cfg_path.read_text()),config)
+                self.assertEqual(code.read_text(),'old')

@@ -88,6 +88,26 @@ và [workers.dev](https://developers.cloudflare.com/workers/configuration/routin
 - Kiểm tra Dashboard hiện tại trên LAN, iPad và Worker cũ vẫn hoạt động.
   Chỉ khi các bài kiểm tra 4G thành công mới coi như đã triển khai.
 
+## Đã cài Personal: sửa nút Về Dashboard không cần cài lại
+
+Nút Về Dashboard mở đúng Worker Dashboard được cấu hình tại TX3, không dùng
+ticket LAN và không đưa mật khẩu/phiên Admin sang Dashboard. Đăng nhập bằng
+tài khoản Dashboard đã cấp quyền truy cập từ xa (ví dụ tài khoản cá nhân).
+Nếu muốn dùng bố cục Admin, cần cấu hình bố cục tài khoản Dashboard phù hợp
+từ mạng LAN; không tự cấp quyền Admin cho tài khoản Dashboard.
+
+```sh
+cd ~/NVT-Remote-Admin
+git fetch origin nvt-remote-admin
+git switch --detach FETCH_HEAD
+sudo python3 -I nvt_remote_admin.py upgrade
+```
+
+Chạy qua SSH trong LAN; gõ YES. Bộ cập nhật giữ mật khẩu, OTP, secret Worker và
+dữ liệu xác thực; chỉ restart dịch vụ nvt-remote-admin, phiên Admin hiện tại hết
+hạn và cần đăng nhập lại. Không cần deploy lại Worker và không thay Dashboard.
+Nếu gateway probe thất bại, bộ cập nhật thử phục hồi code/config trước đó.
+
 ## Giới hạn có chủ ý
 
 Gateway chỉ tiếp nhận /admin GET/POST như Admin hiện có; dùng IP LAN và chứng
@@ -106,7 +126,7 @@ Dịch vụ DynamicUser, không có quyền chạy systemctl trực tiếp; ph�
 dùng hành động tool sẵn có của Admin (vẫn cần mật khẩu Admin TX3).
 Chặn các hành động cloud31 (tắt Tunnel), ops4/check/update (nâng cấp),
 studio/adminHome29/adminOther30 (ticket Dashboard LAN), và dừng/tắt tự khởi động
-Tailscale. Các liên kết LAN, camera, Dashboard Studio có thể không dùng được
+Tailscale. Nút Về Dashboard chuyển đến Worker Dashboard riêng (đăng nhập độc lập). Các liên kết LAN, camera, Dashboard Studio có thể không dùng được
 qua Worker Admin; giữ chúng trên LAN/Tailscale. Không phải bản sao toàn bộ
 Dashboard và không phải cổng SSH. Admin thông thường vẫn có quyền sửa hệ thống;
 chỉ thực hiện thao tác có chủ đích, một số thao tác có thể ảnh hưởng dịch vụ.

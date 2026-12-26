@@ -23,6 +23,7 @@ CODE = Path('/usr/local/lib/nvt-remote-admin.py')
 UNIT = Path('/etc/systemd/system/nvt-remote-admin.service')
 ROOT = Path('/opt/nvt')
 STATE = Path('/var/lib/nvt-remote-admin')
+CLOUD_CONFIG = Path('/etc/nvt-cloud/access')
 PORT = 18748
 COOKIE = '__Host-nvtadmin'
 HTTP_CLIENT = web.AppKey('client', ClientSession)
@@ -177,6 +178,34 @@ def permitted(data):
         return data.get('op') in {'start','restart','auto'}
     return True
 
+def dashboard_host_for(admin_host, candidate):
+    if (not isinstance(candidate,str) or
+        not re.fullmatch(r'[a-z0-9-]+\.[a-z0-9-]+\.workers\.dev',candidate) or
+        candidate==admin_host):
+        raise ValueError('Invalid or shared Dashboard Worker hostname')
+    return candidate
+
+def cloud_dashboard_host(admin_host):
+    return dashboard_host_for(admin_host,json.loads(CLOUD_CONFIG.read_text())['host'])
+
+def remote_admin_html(body, cfg):
+    # Keep the original script nonce/CSP; do not mint LAN tickets or pass credentials
+    # across origins. Dashboard must authenticate using its existing personal account.
+    bar = b'<aside><p>Remote Admin: Cloudflare Tunnel chung. Link LAN/camera chi dung trong mang nha.</p>'
+    if cfg.get('dashboard_host'):
+        host = dashboard_host_for(cfg['host'],cfg['dashboard_host'])
+        url = ('https://'+host+'/').encode('ascii')
+        # Installed UI3 / Admin Home / Dashboard Options each define leave().
+        # Early return prevents the LAN-only choice dialog and ticket request.
+        body = body.replace(b'function leave(){',b'function leave(){location.assign("'+url+b'");return;',1)
+        body = body.replace(b"el('url22').href='https://'+location.hostname+':8446/';",
+                            b"el('url22').href='"+url+b"';")
+        bar += b'<p><a href="'+url+b'" rel="noopener noreferrer">Ve Dashboard tu xa (dang nhap tai khoan Dashboard)</a></p>'
+    bar += b'<form method="post" action="/logout"><button type="submit">Thoat Remote Admin</button></form></aside>'
+    if b'</html>' not in body:
+        raise ValueError('Unsupported Admin HTML')
+    return body.replace(b'</html>',bar+b'</html>',1)
+
 def bridge(cfg, sessions, upstream=None):
     app = web.Application(client_max_size=100000)
     base = 'https://'+cfg['ip']+':8445'
@@ -250,12 +279,7 @@ def bridge(cfg, sessions, upstream=None):
                 if k in headers:
                     out[k] = headers[k]
             if not post and status==200 and 'text/html' in out.get('Content-Type',''):
-                # Preserve the original Admin CSP and nonce. No new scripts.
-                bar = b'<aside><p>Remote Admin: Cloudflare Tunnel chung. Link LAN/camera chi dung trong mang nha.</p><form method="post" action="/logout"><button type="submit">Thoat Remote Admin</button></form></aside>'
-                if b'</html>' in body:
-                    body = body.replace(b'</html>',bar+b'</html>',1)
-                else:
-                    return web.Response(status=502,headers=HEAD)
+                body = remote_admin_html(body,cfg)
             return web.Response(status=status,body=body,headers=out)
         except Exception:
             return web.Response(status=502,headers=HEAD)
@@ -288,7 +312,7 @@ def install():
     cert = hashlib.sha256(ssl.PEM_cert_to_DER_cert((ROOT/'dashboard.crt').read_text())).hexdigest()
     probe(ip,cert)
     host = input('Admin Worker hostname (nvt-admin.ACCOUNT.workers.dev): ').strip().lower()
-    dashboard_host = json.loads(Path('/etc/nvt-cloud/access').read_text())['host']
+    dashboard_host = cloud_dashboard_host(host)
     if (not re.fullmatch(r'[a-z0-9-]+\.[a-z0-9-]+\.workers\.dev',host) or host==dashboard_host):
         raise SystemExit('Invalid or shared Admin/Dashboard hostname')
     pw = getpass.getpass('New Remote Admin password (8–128 chars; unique, random 16+ recommended): ')
@@ -306,7 +330,7 @@ def install():
     if step is None:
         raise SystemExit('Invalid OTP; check clock')
     salt = secrets.token_bytes(16)
-    cfg = dict(host=host,mode='personal',
+    cfg = dict(host=host,mode='personal',dashboard_host=dashboard_host,
                ip=ip,cert=cert,edge=secrets.token_hex(32),seed=seed,enrolled_step=step,
                salt=salt.hex(),password_hash=password_hash(pw,salt))
     if input('Install isolated bridge only? Type YES: ')!='YES':
@@ -343,6 +367,62 @@ def install():
             BASE.rmdir()
         raise
 
+def gateway_probe(cfg):
+    import http.client
+    for _ in range(12):
+        try:
+            c = http.client.HTTPConnection('127.0.0.1',PORT,timeout=2)
+            try:
+                c.request('GET','/')
+                r=c.getresponse()
+                if r.status!=403:
+                    raise RuntimeError('Unauthenticated gateway probe must return 403')
+                r.read()
+            finally:
+                c.close()
+            c = http.client.HTTPConnection('127.0.0.1',PORT,timeout=2)
+            try:
+                c.request('GET','/',headers={'X-NVT-Admin-Edge':cfg['edge'],
+                    'X-NVT-Admin-Site':cfg['host'],'X-NVT-Admin-IP':'127.0.0.1'})
+                r=c.getresponse()
+                if r.status==200 and b'action="/login"' in r.read():
+                    return
+            finally:
+                c.close()
+        except OSError:
+            pass
+        time.sleep(1)
+    raise RuntimeError('Remote Admin gateway probe failed')
+
+def upgrade():
+    # Upgrade only the opt-in gateway. Preserve existing passwords, OTP seed,
+    # edge secret, rate/replay state and worker deployment.
+    path = BASE/'config.json'
+    if not all(p.is_file() for p in (path,CODE,UNIT)):
+        raise SystemExit('Remote Admin not installed. Run install.')
+    old_config = path.read_bytes()
+    cfg = json.loads(old_config)
+    if cfg.get('mode')!='personal':
+        raise SystemExit('Only Personal mode can be upgraded.')
+    cfg['dashboard_host'] = cloud_dashboard_host(cfg['host'])
+    old_code = CODE.read_bytes()
+    probe(cfg['ip'],cfg['cert'])
+    if input('Upgrade Remote Admin only (current session will end)? Type YES: ')!='YES':
+        return
+    try:
+        atomic(path,json.dumps(cfg))
+        atomic(CODE,Path(__file__).read_bytes(),0o644)
+        system('restart','nvt-remote-admin.service')
+        gateway_probe(cfg)
+    except BaseException:
+        atomic(path,old_config)
+        atomic(CODE,old_code,0o644)
+        system('restart','nvt-remote-admin.service')
+        raise
+    print('Remote Admin upgraded. Dashboard:', 'https://'+cfg['dashboard_host']+'/')
+    print('Login again. Existing passwords, Authenticator and Worker secret retained.')
+
+
 def rollback():
     if not UNIT.exists():
         raise SystemExit('Remote Admin service not installed; no changes.')
@@ -365,6 +445,8 @@ def main():
         raise SystemExit('Run with sudo')
     if sys.argv[1:]==['install']:
         install()
+    elif sys.argv[1:]==['upgrade']:
+        upgrade()
     elif sys.argv[1:]==['status']:
         for unit in ('nvt-remote-admin.service','nvt-link.service','nvt-admin.service'):
             print(unit,flush=True)
@@ -378,7 +460,7 @@ def main():
         if input('Remove Remote Admin only? Type YES: ')=='YES':
             rollback()
     else:
-        raise SystemExit('sudo python3 -I nvt_remote_admin.py install|status|secret|rollback')
+        raise SystemExit('sudo python3 -I nvt_remote_admin.py install|upgrade|status|secret|rollback')
 
 if __name__=='__main__':
     main()
