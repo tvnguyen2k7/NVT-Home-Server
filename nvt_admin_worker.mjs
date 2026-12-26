@@ -1,0 +1,37 @@
+/* Separate Worker. Binding ADMIN_VPC; secret ADMIN_EDGE_KEY. */
+export default {
+  async fetch(req, env) {
+    const url = new URL(req.url);
+    const deny = status => new Response('NVT Remote Admin: '+status, {
+      status, headers: {'Cache-Control':'no-store','X-Content-Type-Options':'nosniff'}
+    });
+    const jwt = req.headers.get('Cf-Access-Jwt-Assertion');
+    if (url.protocol !== 'https:' || !jwt) return deny(403);
+    if (!env.ADMIN_VPC || !/^[a-f0-9]{64}$/.test(env.ADMIN_EDGE_KEY || '')) return deny(503);
+    const routes = req.method === 'GET' ? ['/', '/admin'] :
+      req.method === 'POST' ? ['/login','/logout','/admin'] : [];
+    if (!routes.includes(url.pathname) || url.search) return deny(404);
+    const origin = req.headers.get('Origin');
+    if ((req.method === 'POST' || origin) && origin !== url.origin) return deny(403);
+    const headers = new Headers({
+      'X-NVT-Admin-JWT': jwt, 'X-NVT-Admin-Edge': env.ADMIN_EDGE_KEY,
+      'X-NVT-Admin-Site': url.hostname, 'X-NVT-Admin-Origin': origin || ''
+    });
+    if (req.headers.has('Content-Type')) headers.set('Content-Type',req.headers.get('Content-Type'));
+    const cookies = (req.headers.get('Cookie') || '').split(';').map(s=>s.trim())
+      .filter(s=>s.startsWith('__Host-nvtadmin='));
+    if (cookies.length === 1) headers.set('Cookie', cookies[0]);
+    try {
+      const r = await env.ADMIN_VPC.fetch('http://nvt-admin.internal'+url.pathname,
+        {method:req.method, headers, body:req.method==='POST'?req.body:undefined,redirect:'manual'});
+      if (r.status >= 300 && r.status < 400 &&
+          !(r.status === 303 && ['/','/admin'].includes(r.headers.get('Location')))) return deny(502);
+      const out = new Response(r.body,r);
+      out.headers.set('Cache-Control','private, no-store');
+      out.headers.set('Referrer-Policy','same-origin');
+      out.headers.set('X-Frame-Options','DENY');
+      out.headers.set('X-Content-Type-Options','nosniff');
+      return out;
+    } catch { return deny(502); }
+  }
+};
