@@ -1,7 +1,9 @@
 """Add Dashboard account chooser and admin-only layout copy to installed UI3.
 Run: sudo python3 -I admin_dashboard_options.py [--check|--rollback]
 """
+import ast
 import fcntl
+import io
 import json
 import os
 import runpy
@@ -9,6 +11,8 @@ import stat
 import subprocess
 import sys
 import time
+import tokenize
+import warnings
 from pathlib import Path
 
 lib = runpy.run_path(str(Path(__file__).with_name('dashboard_views.py')))
@@ -138,6 +142,57 @@ function mountAdminCopy30(){
 document.addEventListener('DOMContentLoaded',mountAdminCopy30);
 """
 HEADER = '<button id="adminCopyButton30" type="button" title="Khôi phục bố cục từ tài khoản khác" aria-label="Sao chép bố cục" style="font-size:12px;white-space:nowrap;flex-shrink:0">Sao chép bố cục</button>'
+def replace_js_literal(source, old, new, name):
+    """Replace decoded JS inside a Python string, not Python source text.
+
+    UI3 represents some scripts as one quoted, escaped literal passed to
+    HTML.replace(). Literal newlines or unescaped quotes break that build.
+    Preserve the original spelling outside the exact JS replacement if possible.
+    """
+    matches=[]
+    lines=source.split('\n')
+    offsets=[0]
+    for line in lines:
+        offsets.append(offsets[-1]+len(line)+1)
+    for token in tokenize.generate_tokens(io.StringIO(source).readline):
+        if token.type!=tokenize.STRING or old.split('(')[0] not in token.string:
+            continue
+        with warnings.catch_warnings():
+            warnings.simplefilter('ignore', (DeprecationWarning, SyntaxWarning))
+            try:
+                value=ast.literal_eval(token.string)
+            except (SyntaxError,ValueError):
+                continue
+        if not isinstance(value,str) or old not in value:
+            continue
+        ensure(value.count(old)==1, 'Không khớp JS '+name+': '+old[:75])
+        expected=value.replace(old,new,1)
+        # Standard quote escaping for one-line literals, also valid in
+        # triple-quoted strings. Raw/bespoke escaping falls back to repr.
+        quote=next((c for c in token.string if c in ("'", '"')),None)
+        def escape(text):
+            return text.replace('\\','\\\\').replace('\n','\\n').replace('\r','\\r').replace('\t','\\t').replace(quote,'\\'+quote)
+        replacement=None
+        if quote and not token.string[:token.string.index(quote)].lower().startswith('r'):
+            for spelling in dict.fromkeys((old,escape(old))):
+                if token.string.count(spelling)!=1:
+                    continue
+                candidate=token.string.replace(spelling,escape(new),1)
+                try:
+                    if ast.literal_eval(candidate)==expected:
+                        replacement=candidate
+                        break
+                except (SyntaxError,ValueError):
+                    pass
+        if replacement is None:
+            replacement=repr(expected)
+        begin=offsets[token.start[0]-1]+token.start[1]
+        end=offsets[token.end[0]-1]+token.end[1]
+        matches.append((begin,end,replacement))
+    ensure(len(matches)==1,'Không khớp chuỗi JS '+name+': '+old[:75])
+    begin,end,replacement=matches[0]
+    return source[:begin]+replacement+source[end:]
+
 # Append a separate inline script at the end of the dashboard page rather than
 # modifying the existing UI3 menu, whose structure differs by installed build.
 def build(name, content):
@@ -149,8 +204,8 @@ def build(name, content):
     if name=='admin.py':
         if 'adminChoice30' in s and "if action=='adminOther30':" in s:
             return content
-        replace(OLD_LEAVE,CHOOSER)
-        replace(OLD_NEXT,OLD_NEXT.replace("action==='adminHome29'","(action==='adminHome29'||action==='adminOther30')"))
+        s=replace_js_literal(s,OLD_LEAVE,CHOOSER,name)
+        s=replace_js_literal(s,OLD_NEXT,OLD_NEXT.replace("action==='adminHome29'","(action==='adminHome29'||action==='adminOther30')"),name)
         replace("                if action=='adminHome29':",OTHER+"                if action=='adminHome29':")
     else:
         if 'adminCopyButton30' in s and "if path in ('/admin-layout-sources30','/admin-layout-copy30'):" in s:
@@ -164,7 +219,10 @@ def build(name, content):
         result=result.replace('</body>',script30+'</body>',1) if '</body>' in result else result+script30
 """
         replace(anchor,extra+anchor)
-    compile(s,name,'exec')
+    try:
+        compile(s,name,'exec')
+    except SyntaxError as error:
+        raise RuntimeError('Không tương thích '+name+' tại dòng '+str(error.lineno)+': '+error.msg+'; chưa thay đổi TX3') from None
     return s.encode()
 
 def restart(ip,installed):

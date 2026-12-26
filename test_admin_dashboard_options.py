@@ -39,6 +39,28 @@ class PatchTests(unittest.TestCase):
             self.assertEqual(patch.build(name,new),new)
             compile(new,name,'exec')
         with self.assertRaises(RuntimeError):patch.build('admin.py',b'pass')
+    def test_ui3_escaped_literal_regression(self):
+        # UI3 stores the menu script as the replacement operand of a Python
+        # HTML.replace() expression. Match this layout, not just a triple
+        # quoted HTML fixture. The old patch inserted actual line breaks into
+        # the single-line Python literal and failed compile().
+        handler=ADMIN_FIXTURE[ADMIN_FIXTURE.index('async def handler'):]
+        menu="\n<script>(function(){var example='old';"+patch.OLD_LEAVE+"})();</script>"
+        first="<html><script>function next(){"+patch.OLD_NEXT+"}</script></html>"
+        def literal(value,quote):
+            return quote+value.replace('\\','\\\\').replace('\n','\\n').replace(quote,'\\'+quote)+quote
+        expected=first.replace(patch.OLD_NEXT,patch.OLD_NEXT.replace("action==='adminHome29'","(action==='adminHome29'||action==='adminOther30')")).replace('</html>',menu.replace(patch.OLD_LEAVE,patch.CHOOSER)+'</html>')
+        for quote in ("'", '"'):
+            with self.subTest(quote=quote):
+                raw='HTML='+literal(first,quote)+'.replace("</html>",'+literal(menu+'</html>',quote)+')\n'+handler
+                compile(raw,'admin.py','exec')
+                new=patch.build('admin.py',raw.encode())
+                scope={}
+                exec(new,scope)
+                self.assertEqual(scope['HTML'],expected)
+                self.assertEqual(patch.build('admin.py',new),new)
+                self.assertIn("if action=='adminOther30':",new.decode())
+
     def test_render_admin_only(self):
         scope={}
         exec(patch.build('lan.py',LAN_FIXTURE.encode()),scope)
