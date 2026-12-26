@@ -1,0 +1,96 @@
+<!doctype html><html lang="vi"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Pin lưu trữ · NVT Home</title><style>
+*{box-sizing:border-box}body{margin:0;background:#081420;color:#edf6fc;font:15px -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}main{max-width:1040px;margin:auto;padding:18px 16px 44px}header,.line,nav{display:flex;align-items:center;flex-wrap:wrap;justify-content:space-between}small,label,#message{color:#a5bfce}h1{font-size:26px;margin:18px 0 4px}h2{font-size:17px}a{color:#67e6c3;text-decoration:none}button,select,input,a{font:inherit;padding:11px 13px;border-radius:11px;background:#1c3449;color:#e4f8ff;border:1px solid #305068;max-width:100%;margin:4px 0}button{cursor:pointer}button.active,#save{color:#062222;background:#62e3bd;border-color:transparent;font-weight:600}nav button{flex:1;margin-right:4px}section,.tile{background:#102335;border:1px solid #254153;border-radius:17px;padding:16px;margin:12px 0}#hero{background:linear-gradient(115deg,#0e4247,#182b49)}#big{font-size:36px;color:#8ff9d4;display:block;margin:6px 0}.bar{background:#081827;height:8px;border-radius:6px;overflow:hidden;margin:10px 0}.bar i{display:block;height:100%;background:#5ce0b8}.grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));grid-gap:9px}.tile{margin:0;padding:12px;min-width:0;overflow-wrap:break-word}.tile b{display:block;font-size:18px;margin-top:6px}.low,#warn{color:#ffbf87}.high{color:#7cf0d0}#packs button{text-align:left;width:100%;padding:16px}#packs b{float:right}#chart{width:100%;height:220px;display:block}input{display:block;width:100%}#status,#warn{line-height:1.6}#warn:empty{display:none}[hidden]{display:none!important}@media(max-width:620px){.grid{grid-template-columns:repeat(2,minmax(0,1fr))}main{padding:12px}section{padding:12px}button,select,input,a{padding:10px;font-size:14px}}
+</style><main>
+<header><a href="/" id="back">← Dashboard</a><small>NVT HOME · TX3</small><a id="setup" hidden href="/?bms=manage">Cài đặt ESP32 / JK</a></header>
+<h1>Pin lưu trữ</h1><p id="message" role="status">Đang kết nối…</p>
+<nav><button class="active">Tổng quan</button><button>Cell pin</button><button>Lịch sử</button></nav>
+<p id="warn" role="alert"></p>
+<div id="summary"><section id="hero"><small>SOC tổng</small><strong id="big">—</strong><div class="bar"><i id="bar"></i></div><div id="status"></div></section><div class="grid" id="metrics"></div><h2>Từng pack</h2><div id="packs"></div></div>
+<div id="detail" hidden><div class="line"><select id="pack" aria-label="Chọn pack"></select><span id="live"></span></div>
+<div id="battery"><div id="values" class="grid"></div><h2>Điện áp từng cell</h2><div id="cells" class="grid"></div><p><small>Cam · thấp nhất &nbsp; Xanh · cao nhất &nbsp; mΩ · điện trở dây đo</small></p>
+<section id="limitsBox" hidden><h2>Ngưỡng cảnh báo của pack trên TX3</h2><p>Chỉ cảnh báo khi đang mở trang giám sát. Để trống để tắt từng ngưỡng. Không ghi vào JK.</p><form id="limits"><div id="fields" class="grid"></div><button id="save">Lưu ngưỡng</button> <span id="notice"></span></form></section></div>
+<section id="history" hidden><div class="line"><select id="series" aria-label="Chỉ số"><option value="soc">SOC (%)</option><option value="voltage">Điện áp (V)</option><option value="current">Dòng (A)</option><option value="power">Công suất (W)</option></select><select id="hours" aria-label="Khoảng thời gian"><option value="1">1 giờ</option><option value="6">6 giờ</option><option value="24" selected>24 giờ</option><option value="168">7 ngày</option><option value="720">30 ngày</option></select><button id="refresh">Tải lại</button></div><p id="range"></p><canvas id="chart"></canvas><small id="dates"></small></section></div></main>
+<script>
+(function(){
+'use strict';
+var admin=ADMIN_FLAG,tab=0,view=null,id='',timer,loading=false,rows=[],rev=0,formId=null;
+function $(k){return document.getElementById(k)}
+function text(k,v){$(k).textContent=v}
+function el(parent,tag,label){var e=document.createElement(tag);e.textContent=label;parent.appendChild(e);return e}
+function fmt(n,d,u){return typeof n==='number'&&isFinite(n)?n.toFixed(d)+' '+u:'—'}
+function percent(n){return Math.min(100,Math.max(0,n||0))+'%'}
+function tile(box,k,v){var t=el($(box),'div','');t.className='tile';el(t,'small',k);el(t,'b',v);return t}
+function stats(box,p){text(box,'');[['Điện áp','voltage_v',2,'V'],['Dòng điện','current_a',1,'A'],['Công suất','power_w',0,'W'],['Còn lại','remaining_ah',1,'Ah']].forEach(function(a){tile(box,a[0],fmt(p[a[1]],a[2],a[3]))})}
+function json(url,opt){return fetch(url,opt||{headers:{'X-MQ':'1'},cache:'no-store'}).then(function(r){if(r.status===401)location.replace('/');if(!r.ok)throw Error(r.status===403?'Tài khoản chưa có quyền xem BMS.':'Không đọc được dữ liệu BMS.');return r.json()})}
+function current(){return view&&view.packs.filter(function(p){return p.id===id})[0]}
+var fields={soc:'SOC thấp (%)',temp:'Nhiệt độ cao (°C)',delta:'Lệch cell cao (mV)',minV:'Cell thấp (V)',maxV:'Cell cao (V)'};
+$('setup').hidden=!admin;
+var homeView=new URLSearchParams(location.search).get('view');
+if(['desktop','phone','wall','tablet'].indexOf(homeView)>=0)$('back').href='/?view='+homeView;
+if(admin)Object.keys(fields).forEach(function(k){var e=el(el($('fields'),'label',fields[k]),'input','');e.type='number';e.step='any';e.id='lim'+k});
+function alerts(p){
+ if(!p.online)return '';
+ var l=p.limits||{},a=[];
+ function check(k,v,low){if(typeof v==='number'&&typeof l[k]==='number'&&(low?v<=l[k]:v>=l[k]))a.push(fields[k])}
+ check('soc',p.soc_percent,true);check('temp',p.temperature_c);check('delta',p.cell_delta_mv);
+ var v=p.cells.map(function(c){return c.v});if(v.length){check('minV',Math.min.apply(null,v),true);check('maxV',Math.max.apply(null,v))}
+ return a.length?p.name+' · '+a.join(', '):''
+}
+function draw(){
+ if(!view)return;
+ var names=Object.create(null);view.packs.forEach(function(p){names[p.id]=p.name});
+ if(tab===2)Object.keys(view.history_packs).forEach(function(k){names[k]=view.history_packs[k]});
+ var keys=Object.keys(names),sel=$('pack');
+ if(keys.indexOf(id)<0)id=keys[0]||'';
+ if(sel.dataset.keys!==JSON.stringify(names)){sel.textContent='';keys.forEach(function(k){sel.add(new Option(names[k],k))});sel.dataset.keys=JSON.stringify(names)}
+ sel.value=id;
+ text('warn',[view.warning].concat(view.packs.map(alerts)).filter(Boolean).join(' · '));
+ if(!tab){
+ text('big',fmt(view.soc_percent,0,'%'));$('bar').style.width=percent(view.soc_percent);
+ text('status',view.online_packs+'/'+view.expected_packs+' pack trực tuyến · '+fmt(view.remaining_kwh_estimate,2,'kWh')+' còn lại');
+ stats('metrics',view);text('packs',view.packs.length?'':'Chưa có pack.');view.packs.forEach(function(p){
+ var b=el($('packs'),'button',p.name);el(b,'b',p.online?fmt(p.soc_percent,0,'%'):'Mất kết nối');
+ el(el(b,'div',''),'i','').style.width=percent(p.soc_percent);b.querySelector('div').className='bar';
+ el(b,'small',[fmt(p.voltage_v,2,'V'),fmt(p.current_a,1,'A'),fmt(p.temperature_c,1,'°C'),fmt(p.cell_delta_mv,1,'mV')].join(' · '));
+ b.onclick=function(){id=p.id;switchTab(1)}
+ });return}
+ var p=current();text('live',p&&p.online?fmt(p.soc_percent,0,'%')+' · '+fmt(p.age_seconds,1,'s'):'Không có mẫu trực tuyến');
+ if(tab===2)return;
+ $('limitsBox').hidden=!admin||!p;
+ text('values','');text('cells','');if(!p)return;
+ stats('values',p);tile('values','Nhiệt độ pin',fmt(p.temperature_c,1,'°C'));tile('values','Nhiệt độ MOS',fmt(p.mos,1,'°C'));tile('values','Lệch cell',fmt(p.cell_delta_mv,1,'mV'));tile('values','Số chu kỳ',fmt(p.cycles,0,''));
+ var volts=p.cells.map(function(c){return c.v}),lo=Math.min.apply(null,volts),hi=Math.max.apply(null,volts);
+ if(!volts.length)text('cells','Chưa nhận được dữ liệu cell.');
+ p.cells.forEach(function(c){var t=tile('cells','Cell '+c.n,fmt(c.v,3,'V'));if(c.r!=null)el(t,'small',fmt(c.r*1000,1,'mΩ'));if(hi!==lo)t.className+=c.v===lo?' low':c.v===hi?' high':''});
+ if(admin&&formId!==id){formId=id;text('notice','');Object.keys(fields).forEach(function(k){var v=p.limits[k];$('lim'+k).value=v==null?'':v})}
+}
+function chart(){
+ var c=$('chart'),w=c.clientWidth,h=220,k=$('series').value;
+ c.width=w*2;c.height=h*2;var ctx=c.getContext('2d');ctx.scale(2,2);
+ var a=rows.filter(function(x){return typeof x[k]==='number'});text('dates','');
+ if(!a.length){text('range','Chưa có dữ liệu.');return}
+ var values=a.map(function(x){return x[k]}),lo=Math.min.apply(null,values),hi=Math.max.apply(null,values);
+ text('range','Thấp nhất '+lo.toFixed(2)+' · Cao nhất '+hi.toFixed(2));
+ var t=Date.parse(a[0].time),end=Date.parse(a[a.length-1].time);
+ text('dates',new Date(t).toLocaleString()+' → '+new Date(end).toLocaleString());
+ ctx.fillStyle='#abc4cf';ctx.strokeStyle='#29495c';for(var i=0;i<=4;i++){var y=12+48*i;ctx.fillText((hi-(hi-lo)*i/4).toFixed(1),0,y+4);ctx.beginPath();ctx.moveTo(46,y);ctx.lineTo(w,y);ctx.stroke()}
+ ctx.lineWidth=2;ctx.strokeStyle='#56e0be';ctx.beginPath();a.forEach(function(r,i){var x=46+(w-49)*(Date.parse(r.time)-t)/(end-t||1),y=hi===lo?108:12+192*(hi-r[k])/(hi-lo);if(!i)ctx.moveTo(x,y);else ctx.lineTo(x,y);if(a.length===1)ctx.fillRect(x,y,4,4)});ctx.stroke()
+}
+function historyLoad(){
+ var seq=++rev;rows=[];chart();if(!id)return;text('range','Đang tải…');
+ json('/api/bms?monitor=history&bms='+encodeURIComponent(id)+'&hours='+$('hours').value).then(function(r){if(seq===rev){rows=r.samples;chart()}}).catch(function(e){if(seq===rev)text('range',e.message)})
+}
+function switchTab(i){tab=i;document.querySelectorAll('nav button').forEach(function(b,j){b.className=i===j?'active':''});$('summary').hidden=i!==0;$('detail').hidden=!i;$('history').hidden=i!==2;$('battery').hidden=i!==1;draw();if(i===2)historyLoad()}
+document.querySelectorAll('nav button').forEach(function(b,i){b.onclick=function(){switchTab(i)}});
+$('pack').onchange=function(){id=this.value;draw();if(tab===2)historyLoad()};
+$('hours').onchange=$('refresh').onclick=historyLoad;$('series').onchange=chart;
+window.addEventListener('resize',function(){if(tab===2)chart()});
+$('limits').onsubmit=function(e){e.preventDefault();if(!admin||!id)return;var lim={},key=id;
+ Object.keys(fields).forEach(function(k){if($('lim'+k).value!=='')lim[k]=Number($('lim'+k).value)});
+ json('/bms-control/limits',{method:'POST',headers:{'X-NVT-Request':'1','Content-Type':'application/json'},body:JSON.stringify({pack:key,limits:lim})}).then(function(){if(id===key)text('notice','Đã lưu trên TX3');poll()}).catch(function(){text('notice','Kiểm tra ngưỡng và phiên quản trị.')})};
+function poll(){if(loading||document.hidden)return;clearTimeout(timer);loading=true;
+ json('/api/bms?monitor=live').then(function(v){var first=!view;view=v;draw();if(first&&tab===2)historyLoad();text('message','Cập nhật '+new Date().toLocaleTimeString())}).catch(function(e){text('message',e.message+' Dữ liệu cũ có thể đã quá hạn.');if(e.message.indexOf('Tài khoản')===0){view=null;document.querySelector('main').textContent=e.message;location.replace('/')}}).then(function(){loading=false;timer=setTimeout(poll,tab===2?15000:5000)})}
+document.addEventListener('visibilitychange',poll);poll()
+})();
+</script></html>
