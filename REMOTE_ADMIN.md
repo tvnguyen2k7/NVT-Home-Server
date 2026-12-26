@@ -119,6 +119,10 @@ Worker nvt-admin** (giữ binding và Secret). Worker mới cho phép GET
 Dashboard và POST lưu/copy bố cục; Worker cũ sẽ trả lỗi 404. Không chỉnh Worker Dashboard cũ.
 Nếu gateway probe thất bại, bộ cập nhật thử phục hồi code/config trước đó.
 
+MQ Solar: hai ảnh nhà ngày/đêm được truy xuất từ TX3 qua /mq-day.png và
+/mq-night.png (có thể kèm đúng ?v=1.0.0). Vẫn cần phiên Dashboard Admin hợp lệ;
+không mở truy cập ảnh công khai. Cập nhật cả Worker và gateway để tránh 404.
+
 ## Giới hạn có chủ ý
 
 Gateway chỉ tiếp nhận /admin GET/POST như Admin hiện có; dùng IP LAN và chứng

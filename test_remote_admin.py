@@ -59,6 +59,8 @@ class RemoteAdmin(unittest.IsolatedAsyncioTestCase):
             if path=='/':
                 model={'name':'@admin','uid':'0'*32,'edit':True,'camera':True,'wall':True,'saved':self.profile}
                 return 200,{'Content-Type':'text/html'},b'<html><header></header><script>var person22='+json.dumps(model).encode()+b';</script></html>'
+            if path in ('/mq-day.png','/mq-night.png'):
+                return 200,{'Content-Type':'image/png'},b'\x89PNG\r\n\x1a\nfixture'
             if path=='/lan/state':
                 return 200,{'Content-Type':'application/json'},b'{"lanControl":true,"ring":1,"solar":42}'
             return 200,{'Content-Type':'application/json'},b'{"value":12}'
@@ -173,6 +175,26 @@ class RemoteAdmin(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.client.get('/api/bms',headers=h)).status,401)
         self.assertNotIn(token,self.sessions.dashboard)
         self.assertEqual((await self.client.post('/profile?view=phone',headers=h,json=save)).status,401)
+    async def test_solar_images_with_version_query(self):
+        for path in ('/mq-day.png','/mq-night.png'):
+            self.assertEqual((await self.client.get(path+'?v=1.0.0',headers=self.headers)).status,401)
+        r=await self.login()
+        h={**self.headers,'Cookie':COOKIE+'='+r.cookies[COOKIE].value}
+        self.assertEqual((await self.client.get('/mq-day.png?v=1.0.0',headers=h)).status,401)
+        self.assertEqual((await self.client.post('/admin',headers=h,json={'action':'adminHome29','password':'local-admin'})).status,200)
+        for path in ('/mq-day.png','/mq-night.png'):
+            r=await self.client.get(path+'?v=1.0.0',headers=h)
+            self.assertEqual(r.status,200)
+            self.assertEqual(r.content_type,'image/png')
+            self.assertEqual(await r.read(),b'\x89PNG\r\n\x1a\nfixture')
+            self.assertEqual(self.dash_called[-1],(path,'t'*43,[('v','1.0.0')],None))
+            self.assertEqual((await self.client.get(path,headers=h)).status,200)
+            for query in ('?v=1.0.0&v=1.0.0','?v=1.0.1','?v=1.0.0&x=1','?x=1'):
+                self.assertEqual((await self.client.get(path+query,headers=h)).status,404)
+            self.assertEqual((await self.client.post(path+'?v=1.0.0',headers=h,json={})).status,404)
+        self.assertEqual((await self.client.get('/api/bms?v=1.0.0',headers=h)).status,404)
+        await self.client.post('/logout',headers=h,allow_redirects=False)
+        self.assertEqual((await self.client.get('/mq-night.png?v=1.0.0',headers=h)).status,401)
     async def test_throttle_persists_and_session_expiry(self):
         for _ in range(5):
             self.assertEqual((await self.login(password='invalid-password')).status,401)

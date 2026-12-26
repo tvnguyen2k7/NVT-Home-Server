@@ -13,7 +13,9 @@ export default {
     if (!routes.includes(url.pathname) || url.search.length>128) return deny(404);
     if (url.search) {
       const params=url.searchParams, keys=[...params.keys()];
-      if (new Set(keys).size!==keys.length || !['/dashboard','/profile','/admin-layout-sources30','/admin-layout-copy30'].includes(url.pathname) ||
+      if (['/mq-day.png','/mq-night.png'].includes(url.pathname)) {
+        if (keys.length!==1 || params.get('v')!=='1.0.0') return deny(404);
+      } else if (new Set(keys).size!==keys.length || !['/dashboard','/profile','/admin-layout-sources30','/admin-layout-copy30'].includes(url.pathname) ||
           !keys.every(k=>k==='view'||(k==='ui'&&['/dashboard','/profile'].includes(url.pathname))) ||
           !['phone','tablet','desktop','wall'].includes(params.get('view')) ||
           (params.has('ui')&&params.get('ui')!=='3')) return deny(404);

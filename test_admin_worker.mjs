@@ -65,3 +65,19 @@ test('only authorized layout methods forwarded; same origin required',async()=>{
   assert.equal((await worker.fetch(new Request(url+'/admin-layout-copy30?view=phone',{headers:h}),env)).status,404);
   assert.equal((await worker.fetch(new Request(url+'/profile?view=phone',{method:'POST',headers:{...h,Origin:'https://evil.test'},body:'{}'}),env)).status,403);
 });
+
+test('MQ Solar versioned PNGs pass through, other queries stay blocked',async()=>{
+  const h={...edge,Cookie:'__Host-nvtadmin=abc'};
+  for(const path of ['/mq-day.png','/mq-night.png']){
+    for(const query of ['', '?v=1.0.0']){
+      const resp=await worker.fetch(new Request(url+path+query,{headers:h}),env);
+      assert.equal(resp.status,200);
+      assert.equal(calls.at(-1)[0],'http://nvt-admin.internal'+path+query);
+    }
+    for(const query of ['?v=1.0.0&v=1.0.0','?v=1.0.1','?v=1.0.0&x=1','?x=1']){
+      assert.equal((await worker.fetch(new Request(url+path+query,{headers:h}),env)).status,404);
+    }
+    assert.equal((await worker.fetch(new Request(url+path+'?v=1.0.0',{method:'POST',headers:{...h,Origin:url},body:'{}'}),env)).status,404);
+  }
+  assert.equal((await worker.fetch(new Request(url+'/api/bms?v=1.0.0',{headers:h}),env)).status,404);
+});

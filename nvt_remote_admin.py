@@ -28,7 +28,8 @@ CLOUD_CONFIG = Path('/etc/nvt-cloud/access')
 PORT = 18748
 COOKIE = '__Host-nvtadmin'
 HTTP_CLIENT = web.AppKey('client', ClientSession)
-DASH_READ = {'/dashboard','/me','/profile','/admin-layout-sources30','/lan/state','/lan/solar','/api/bms','/api/health','/api/history','/mq-day.png','/mq-night.png'}
+DASH_IMAGES = {'/mq-day.png','/mq-night.png'}
+DASH_READ = {'/dashboard','/me','/profile','/admin-layout-sources30','/lan/state','/lan/solar','/api/bms','/api/health','/api/history'} | DASH_IMAGES
 DASH_WRITE = {'/profile','/admin-layout-copy30'}
 DASH_ROUTES = DASH_READ | DASH_WRITE
 VIEWS = {'phone','tablet','desktop','wall'}
@@ -235,6 +236,10 @@ btn('Hủy',function(){overlay.remove()});admin.focus();return;
 def valid_dash_query(path, query):
     if len(query)!=len(set(query)):
         return False
+    # The installed MQ Solar widget requests these PNGs with ?v=1.0.0.
+    # Permit only that exact asset version, not arbitrary query parameters.
+    if path in DASH_IMAGES:
+        return not query or (set(query)=={'v'} and query.get('v')=='1.0.0')
     if path in {'/dashboard','/profile','/admin-layout-sources30','/admin-layout-copy30'}:
         if not query:
             return path=='/dashboard'
