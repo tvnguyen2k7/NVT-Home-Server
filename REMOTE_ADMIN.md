@@ -88,13 +88,16 @@ và [workers.dev](https://developers.cloudflare.com/workers/configuration/routin
 - Kiểm tra Dashboard hiện tại trên LAN, iPad và Worker cũ vẫn hoạt động.
   Chỉ khi các bài kiểm tra 4G thành công mới coi như đã triển khai.
 
-## Đã cài Personal: sửa nút Về Dashboard không cần cài lại
+## Đã cài Personal: Dashboard Admin và lựa chọn tài khoản
 
-Nút Về Dashboard mở đúng Worker Dashboard được cấu hình tại TX3, không dùng
-ticket LAN và không đưa mật khẩu/phiên Admin sang Dashboard. Đăng nhập bằng
-tài khoản Dashboard đã cấp quyền truy cập từ xa (ví dụ tài khoản cá nhân).
-Nếu muốn dùng bố cục Admin, cần cấu hình bố cục tài khoản Dashboard phù hợp
-từ mạng LAN; không tự cấp quyền Admin cho tài khoản Dashboard.
+Nút Về Dashboard có hai lựa chọn như LAN:
+- Tiếp tục Dashboard admin: mở bố cục @admin trên cùng Worker Admin tại /dashboard.
+  Gateway xác thực lại mật khẩu Admin TX3, dùng vé LAN do Admin cấp **chỉ trong
+  bộ nhớ TX3**, xác minh UID @admin, không chuyển cookie LAN ra Internet.
+  Phiên Dashboard phụ thuộc phiên Remote Admin và hết hạn cùng phiên đó.
+  Dashboard từ xa **chỉ xem** bố cục, Solar, BMS widget, thông số sức khỏe và
+  lịch sử; không cho chỉnh bố cục, điều khiển thiết bị, camera hoặc BMS Control.
+- Đăng nhập tài khoản khác: mở Worker Dashboard đang dùng, đăng nhập độc lập.
 
 ```sh
 cd ~/NVT-Remote-Admin
@@ -105,7 +108,10 @@ sudo python3 -I nvt_remote_admin.py upgrade
 
 Chạy qua SSH trong LAN; gõ YES. Bộ cập nhật giữ mật khẩu, OTP, secret Worker và
 dữ liệu xác thực; chỉ restart dịch vụ nvt-remote-admin, phiên Admin hiện tại hết
-hạn và cần đăng nhập lại. Không cần deploy lại Worker và không thay Dashboard.
+hạn và cần đăng nhập lại. Không thay Dashboard hiện tại.
+**Với tính năng Dashboard Admin, phải deploy lại nvt_admin_worker.mjs của
+Worker nvt-admin** (giữ binding và Secret). Worker mới cho phép danh sách GET
+chỉ xem của Dashboard; Worker cũ sẽ trả lỗi 404. Không chỉnh Worker Dashboard cũ.
 Nếu gateway probe thất bại, bộ cập nhật thử phục hồi code/config trước đó.
 
 ## Giới hạn có chủ ý
@@ -125,8 +131,8 @@ không coi đây là đường cứu hộ duy nhất, và tắt Production nếu
 Dịch vụ DynamicUser, không có quyền chạy systemctl trực tiếp; phục hồi Tailscale
 dùng hành động tool sẵn có của Admin (vẫn cần mật khẩu Admin TX3).
 Chặn các hành động cloud31 (tắt Tunnel), ops4/check/update (nâng cấp),
-studio/adminHome29/adminOther30 (ticket Dashboard LAN), và dừng/tắt tự khởi động
-Tailscale. Nút Về Dashboard chuyển đến Worker Dashboard riêng (đăng nhập độc lập). Các liên kết LAN, camera, Dashboard Studio có thể không dùng được
+studio/adminOther30 (ticket Dashboard LAN), và dừng/tắt tự khởi động
+Tailscale. adminHome29 chỉ được dùng riêng sau khi có phiên Remote Admin và mật khẩu Admin TX3; cookie LAN không gửi tới trình duyệt. Dashboard Admin chỉ xem trên Worker Admin; tài khoản khác chuyển sang Worker Dashboard riêng (đăng nhập độc lập). Các liên kết LAN, camera, Dashboard Studio có thể không dùng được
 qua Worker Admin; giữ chúng trên LAN/Tailscale. Không phải bản sao toàn bộ
 Dashboard và không phải cổng SSH. Admin thông thường vẫn có quyền sửa hệ thống;
 chỉ thực hiện thao tác có chủ đích, một số thao tác có thể ảnh hưởng dịch vụ.

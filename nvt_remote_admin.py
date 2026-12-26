@@ -15,6 +15,7 @@ import sys
 import tempfile
 import time
 from pathlib import Path
+from http.cookies import SimpleCookie
 
 from aiohttp import ClientSession, ClientTimeout, DummyCookieJar, Fingerprint, web
 
@@ -27,6 +28,9 @@ CLOUD_CONFIG = Path('/etc/nvt-cloud/access')
 PORT = 18748
 COOKIE = '__Host-nvtadmin'
 HTTP_CLIENT = web.AppKey('client', ClientSession)
+DASH_READ = {'/dashboard','/me','/profile','/lan/state','/lan/solar','/api/bms','/api/health','/api/history','/mq-day.png','/mq-night.png'}
+VIEWS = {'phone','tablet','desktop','wall'}
+LAN_COOKIE = '__Host-nvt22'
 HEAD = {'Cache-Control':'private, no-store', 'X-Frame-Options':'DENY',
         'Referrer-Policy':'same-origin', 'X-Content-Type-Options':'nosniff'}
 LOGIN = """<!doctype html><html lang="vi"><meta charset="utf-8">
@@ -119,6 +123,7 @@ class Sessions:
         self.cfg, self.state = cfg, state
         self.rate_path = state.with_name('login-attempts.json')
         self.live = {}
+        self.dashboard = {}
         self.lock = asyncio.Lock()
         # Rate records contain only keyed hashes of source buckets, not raw IPs.
         self.attempts = json.loads(self.rate_path.read_text()) if self.rate_path.exists() else []
@@ -153,12 +158,17 @@ class Sessions:
             atomic(self.state,str(step))
             self.last = step
             self.live.clear()
+            self.dashboard.clear()
             token = secrets.token_urlsafe(32)
             self.live[token] = time.monotonic()+1800
             print('Remote Admin login accepted',flush=True)
             return 200, token
     def allowed(self, token):
-        return self.live.get(token,0)>time.monotonic()
+        if self.live.get(token,0)>time.monotonic():
+            return True
+        self.live.pop(token,None)
+        self.dashboard.pop(token,None)
+        return False
 
 def redirect(path):
     return web.Response(status=303,headers={**HEAD,'Location':path})
@@ -189,26 +199,76 @@ def cloud_dashboard_host(admin_host):
     return dashboard_host_for(admin_host,json.loads(CLOUD_CONFIG.read_text())['host'])
 
 def remote_admin_html(body, cfg):
-    # Keep the original script nonce/CSP; do not mint LAN tickets or pass credentials
-    # across origins. Dashboard must authenticate using its existing personal account.
+    # Inject into the existing nonce-bearing Admin script, without altering LAN Admin.
     bar = b'<aside><p>Remote Admin: Cloudflare Tunnel chung. Link LAN/camera chi dung trong mang nha.</p>'
     if cfg.get('dashboard_host'):
         host = dashboard_host_for(cfg['host'],cfg['dashboard_host'])
         url = ('https://'+host+'/').encode('ascii')
-        # Installed UI3 / Admin Home / Dashboard Options each define leave().
-        # Early return prevents the LAN-only choice dialog and ticket request.
-        body = body.replace(b'function leave(){',b'function leave(){location.assign("'+url+b'");return;',1)
+        choice = r"""
+if(!password||busy||document.getElementById('remoteDashChoice'))return;
+var overlay=document.createElement('div');overlay.id='remoteDashChoice';
+overlay.style.cssText='position:fixed;inset:0;z-index:2147483647;background:#0009;display:flex;align-items:center;justify-content:center;padding:20px';
+var box=document.createElement('div');box.style.cssText='background:#142333;color:#edf6ff;border:1px solid #38536c;border-radius:16px;padding:22px;width:100%;max-width:380px';
+overlay.appendChild(box);document.body.appendChild(overlay);
+var caption=document.createElement('h2');caption.textContent='Về Dashboard';box.appendChild(caption);
+function btn(label,fn){var b=document.createElement('button');b.type='button';b.textContent=label;b.style.cssText='display:block;width:100%;margin-top:10px';b.onclick=fn;box.appendChild(b);return b}
+var admin=btn('Tiếp tục Dashboard admin',async function(){
+  admin.disabled=true;try{var r=await fetch('/admin',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'adminHome29',password:password})});
+  if(!r.ok)throw Error('Không mở được Dashboard Admin. Hãy kiểm tra đăng nhập Admin và thử lại.');
+  location.assign('/dashboard');}catch(e){caption.textContent=e.message;admin.disabled=false}
+});
+btn('Đăng nhập tài khoản khác',function(){location.assign(DASH_URL)});
+btn('Hủy',function(){overlay.remove()});admin.focus();return;
+""".replace('DASH_URL',json.dumps(url.decode('ascii'))).encode()
+        body = body.replace(b'function leave(){',b'function leave(){'+choice,1)
         body = body.replace(b"el('url22').href='https://'+location.hostname+':8446/';",
                             b"el('url22').href='"+url+b"';")
-        bar += b'<p><a href="'+url+b'" rel="noopener noreferrer">Ve Dashboard tu xa (dang nhap tai khoan Dashboard)</a></p>'
+        bar += b'<p><a href="'+url+b'" rel="noopener noreferrer">Dashboard tai khoan khac</a></p>'
     bar += b'<form method="post" action="/logout"><button type="submit">Thoat Remote Admin</button></form></aside>'
     if b'</html>' not in body:
         raise ValueError('Unsupported Admin HTML')
     return body.replace(b'</html>',bar+b'</html>',1)
 
-def bridge(cfg, sessions, upstream=None):
+def valid_dash_query(path, query):
+    if len(query)!=len(set(query)):
+        return False
+    if path in {'/dashboard','/profile'}:
+        if not query:
+            return path=='/dashboard'
+        return (set(query)<=({'view','ui'} if path=='/dashboard' else {'view'})
+                and query.get('view') in VIEWS and query.get('ui','3')=='3')
+    return not query
+
+def dashboard_page():
+    # Choose the same form factor as the local dashboard; allow explicit view links.
+    nonce=secrets.token_urlsafe(24)
+    text='<html lang="vi"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Dashboard Admin</title><body><p>Đang mở Dashboard Admin…</p><script nonce="'+nonce+'">var v=localStorage.getItem("view22");if(["phone","tablet","desktop","wall"].indexOf(v)<0)v=Math.min(innerWidth,innerHeight)<600?"phone":innerWidth<1200||navigator.maxTouchPoints>1?"tablet":"desktop";location.replace("/dashboard?view="+v+"&ui=3")</script></body></html>'
+    return web.Response(text=text,content_type='text/html',headers={**HEAD,'Content-Security-Policy':"default-src 'none'; script-src 'nonce-"+nonce+"'; frame-ancestors 'none'; base-uri 'none'"})
+
+def readonly_dashboard(body):
+    # Validate the actual @admin model before returning HTML. Strip editing/camera
+    # rights from the client model; the gateway separately enforces GET-only.
+    text=body.decode('utf-8')
+    anchor='var person22='
+    if anchor not in text:
+        raise ValueError('Unsupported Dashboard response')
+    pos=text.index(anchor)+len(anchor)
+    info,length=json.JSONDecoder().raw_decode(text[pos:])
+    if info.get('name')!='@admin' or info.get('uid')!='0'*32:
+        raise ValueError('Not an Admin Dashboard')
+    info.update(edit=False,camera=False,wall=False,scope='view')
+    text=text[:pos]+json.dumps(info,ensure_ascii=True).replace('<',chr(92)+'u003c')+text[pos+length:]
+    text=text.replace("location.replace('/?view","location.replace('/dashboard?view").replace("location.assign('/?view","location.assign('/dashboard?view")
+    text=text.replace("location.href='/'","location.href='/dashboard'").replace('setInterval(externalState6,2000)','setInterval(externalState6,12000)').replace('bmsNext=bmsLast+(ok?850:2500)','bmsNext=bmsLast+(ok?3500:8000)')
+    text=text.replace('</style>','#navAdmin3,#admin3,#ezNav,#ezWall,#camera5,#cam{display:none!important}</style>',1)
+    text=text.replace('</header>','<a href="/admin" style="color:#78e7d2">Về Admin</a></header>',1)
+    return text.encode('utf-8')
+
+
+def bridge(cfg, sessions, upstream=None, dashboard_upstream=None):
     app = web.Application(client_max_size=100000)
     base = 'https://'+cfg['ip']+':8445'
+    dash_base = 'https://'+cfg['ip']+':8446'
     pin = Fingerprint(bytes.fromhex(cfg['cert']))
     async def client(app):
         async with ClientSession(timeout=ClientTimeout(total=90),cookie_jar=DummyCookieJar()) as session:
@@ -220,13 +280,51 @@ def bridge(cfg, sessions, upstream=None):
         async with app[HTTP_CLIENT].request(req.method,base+'/admin',json=data,headers=headers,
                                          ssl=pin,allow_redirects=False) as r:
             return r.status, dict(r.headers), await r.read()
+    async def dash_forward(path,ticket,query):
+        headers={'Cookie':LAN_COOKIE+'='+ticket,'X-Account':'0'*32,'X-MQ':'1'}
+        async with app[HTTP_CLIENT].get(dash_base+path,params=query,headers=headers,
+                                       ssl=pin,allow_redirects=False) as r:
+            return r.status,dict(r.headers),await r.read()
+    async def dash_read(req, token):
+        ticket=sessions.dashboard.get(token)
+        if not ticket:
+            return redirect('/admin') if req.path=='/dashboard' else web.Response(status=401,headers=HEAD)
+        if req.path=='/dashboard' and not req.query:
+            return dashboard_page()
+        try:
+            path='/' if req.path=='/dashboard' else req.path
+            status,headers,body=await (dashboard_upstream or dash_forward)(path,ticket,list(req.query.items()))
+            if not sessions.allowed(token) or sessions.dashboard.get(token)!=ticket:
+                return web.Response(status=401,headers=HEAD)
+            if status==401 or (path=='/' and b'id="login"' in body):
+                sessions.dashboard.pop(token,None)
+                return redirect('/admin') if path=='/' else web.Response(status=401,headers=HEAD)
+            if status!=200:
+                return web.Response(status=502 if 300<=status<400 else status,headers=HEAD)
+            if path=='/':
+                body=readonly_dashboard(body)
+            elif path=='/lan/state':
+                state=json.loads(body)
+                state.pop('ring',None)
+                state['lanControl']=False
+                body=json.dumps(state).encode()
+            elif path=='/me':
+                if json.loads(body).get('uid')!='0'*32:
+                    sessions.dashboard.pop(token,None)
+                    return web.Response(status=401,headers=HEAD)
+            out=dict(HEAD)
+            for k in ('Content-Type','Content-Security-Policy'):
+                if k in headers:out[k]=headers[k]
+            return web.Response(body=body,headers=out)
+        except Exception:
+            return web.Response(status=502,headers=HEAD)
     async def handle(req):
         h = req.headers
         if not hmac.compare_digest(h.get('X-NVT-Admin-Edge','').encode(),cfg['edge'].encode()) or h.get('X-NVT-Admin-Site')!=cfg['host']:
             return web.Response(status=403,headers=HEAD)
         post = req.method=='POST'
-        routes = {'/login','/logout','/admin'} if post else {'/','/admin'} if req.method=='GET' else set()
-        if req.path not in routes or req.query_string:
+        routes = {'/login','/logout','/admin'} if post else {'/','/admin'}|DASH_READ if req.method=='GET' else set()
+        if req.path not in routes or (req.path in DASH_READ and not valid_dash_query(req.path,req.query)) or (req.path not in DASH_READ and req.query_string):
             return web.Response(status=404,headers=HEAD)
         origin = h.get('X-NVT-Admin-Origin','')
         if (post or origin) and origin!='https://'+cfg['host']:
@@ -253,18 +351,30 @@ def bridge(cfg, sessions, upstream=None):
         if req.path=='/logout':
             if sessions.allowed(token):
                 sessions.live.pop(token,None)
+                sessions.dashboard.pop(token,None)
             response = redirect('/')
             response.set_cookie(COOKIE,'',max_age=0,path='/',secure=True,httponly=True,samesite='Strict')
             return response
         if not sessions.allowed(token):
-            return web.json_response({'error':'Phiên Remote Admin hết hạn. Mở lại / để đăng nhập.'},status=401,headers=HEAD) if post else redirect('/')
+            if post or (req.path in DASH_READ and req.path!='/dashboard'):
+                return web.json_response({'error':'Phiên Remote Admin hết hạn. Mở lại / để đăng nhập.'},status=401,headers=HEAD)
+            return redirect('/')
+        if req.path in DASH_READ:
+            return await dash_read(req,token)
         data = None
         if post:
             if req.content_type!='application/json':
                 return web.Response(status=415,headers=HEAD)
             try:
                 data = await req.json()
-                if not permitted(data):
+                if isinstance(data,dict) and data.get('action')=='adminHome29':
+                    # Only this password-authenticated action mints a dashboard
+                    # ticket. Ignore any supplied ticket, extra fields or cookies.
+                    pw=data.get('password')
+                    if not valid_password(pw):
+                        return web.Response(status=401,headers=HEAD)
+                    data={'action':'adminHome29','password':pw}
+                elif not permitted(data):
                     return web.json_response({'error':'Thao tác chỉ được thực hiện trong LAN/Tailscale để giữ đường phục hồi.'},status=403,headers=HEAD)
             except (ValueError,TypeError,RecursionError):
                 return web.Response(status=400,headers=HEAD)
@@ -274,6 +384,21 @@ def bridge(cfg, sessions, upstream=None):
                 return web.Response(status=502,headers=HEAD)
             if not sessions.allowed(token):
                 return web.Response(status=401,headers=HEAD)
+            if post and data.get('action')=='adminHome29':
+                # LAN cookie never leaves TX3 gateway memory. Validate /me
+                # before authorizing this browser's read-only dashboard.
+                if status!=200:
+                    return web.json_response({'error':'Không xác thực được Admin.'},status=status,headers=HEAD)
+                jar=SimpleCookie()
+                jar.load(headers.get('Set-Cookie',''))
+                ticket=jar[LAN_COOKIE].value if LAN_COOKIE in jar else ''
+                if not re.fullmatch(r'[A-Za-z0-9_-]{43}',ticket):
+                    return web.Response(status=502,headers=HEAD)
+                ms,_,mb=await (dashboard_upstream or dash_forward)('/me',ticket,[])
+                if ms!=200 or json.loads(mb).get('uid')!='0'*32 or not sessions.allowed(token):
+                    return web.Response(status=403,headers=HEAD)
+                sessions.dashboard[token]=ticket
+                return web.json_response({'ok':True},headers=HEAD)
             out = dict(HEAD)
             for k in ('Content-Type','Content-Security-Policy','Content-Disposition'):
                 if k in headers:

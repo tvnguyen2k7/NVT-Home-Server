@@ -10,7 +10,7 @@ const edge={'CF-Connecting-IP':'203.0.113.10'};
 test('deny missing edge source, external origin, dashboard paths, query',async()=>{
   for(const [path,init,status] of [
     ['/',{},403],['/admin',{method:'POST',headers:{...edge,Origin:'https://other.test'}},403],
-    ['/api/bms',{headers:edge},404],['/admin?x=1',{headers:edge},404]
+    ['/camera.jpg',{headers:edge},404],['/admin?x=1',{headers:edge},404]
   ]) assert.equal((await worker.fetch(new Request(url+path,init),env)).status,status);
   assert.equal(calls.length,0);
 });
@@ -39,4 +39,15 @@ test('reject non-HTTPS, missing secret or binding, and duplicate cookies',async(
   assert.equal((await worker.fetch(new Request(url+'/',{headers:edge}),{ADMIN_EDGE_KEY:env.ADMIN_EDGE_KEY})).status,503);
   await worker.fetch(new Request(url+'/admin',{headers:{...edge,Cookie:'__Host-nvtadmin=a; __Host-nvtadmin=b'}}),env);
   assert.equal(calls.at(-1)[1].headers.get('Cookie'),null);
+});
+
+test('Admin Dashboard read routes only and exact view query',async()=>{
+  const h={...edge,Cookie:'__Host-nvtadmin=abc; __Host-nvt22=forged'};
+  assert.equal((await worker.fetch(new Request(url+'/dashboard?view=phone&ui=3',{headers:h}),env)).status,200);
+  assert.equal(calls.at(-1)[0],'http://nvt-admin.internal/dashboard?view=phone&ui=3');
+  assert.equal(calls.at(-1)[1].headers.get('Cookie'),'__Host-nvtadmin=abc');
+  for(const path of ['/dashboard?ticket=x','/dashboard?view=phone&view=wall','/profile?view=phone&ui=3','/api/bms?x=1','/camera.jpg']) {
+    assert.equal((await worker.fetch(new Request(url+path,{headers:h}),env)).status,404);
+  }
+  assert.equal((await worker.fetch(new Request(url+'/lan/command',{method:'POST',headers:{...h,Origin:url},body:'{}'}),env)).status,404);
 });

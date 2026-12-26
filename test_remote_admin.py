@@ -7,7 +7,7 @@ import time
 import unittest
 from unittest.mock import patch
 from aiohttp.test_utils import TestClient, TestServer
-from nvt_remote_admin import bridge, Sessions, otp_step, password_hash, permitted, COOKIE, source_bucket, valid_password, remote_admin_html, dashboard_host_for, upgrade
+from nvt_remote_admin import bridge, Sessions, otp_step, password_hash, permitted, COOKIE, source_bucket, valid_password, remote_admin_html, dashboard_host_for, upgrade, readonly_dashboard
 
 HOST='nvt-admin.example.workers.dev'
 DASHBOARD='nvt-home.example.workers.dev'
@@ -30,8 +30,23 @@ class RemoteAdmin(unittest.IsolatedAsyncioTestCase):
             self.called.append((req.method,data))
             if req.method=='GET':
                 return 200,{'Content-Type':'text/html','Content-Security-Policy':"script-src 'nonce-test'"},b'<html><p>Admin</p><script>function leave(){run("adminHome29",{})}</script></html>'
+            if data.get('action')=='adminHome29':
+                if data.get('password')!='local-admin':
+                    return 401,{'Content-Type':'application/json'},b'{}'
+                return 200,{'Content-Type':'application/json','Set-Cookie':'__Host-nvt22='+('t'*43)+'; Secure; HttpOnly'},b'{"ok":true}'
             return 200,{'Content-Type':'application/json'},b'{"ok":true}'
-        self.client=TestClient(TestServer(bridge(self.cfg,self.sessions,upstream)))
+        self.dash_called=[]
+        async def dashboard(path,ticket,query):
+            self.dash_called.append((path,ticket,query))
+            if path=='/me':
+                return 200,{'Content-Type':'application/json'},json.dumps({'uid':'0'*32}).encode()
+            if path=='/':
+                model={'name':'@admin','uid':'0'*32,'edit':True,'camera':True,'wall':True,'saved':{'title':'Admin'}}
+                return 200,{'Content-Type':'text/html'},b'<html><header></header><script>var person22='+json.dumps(model).encode()+b';</script></html>'
+            if path=='/lan/state':
+                return 200,{'Content-Type':'application/json'},b'{"lanControl":true,"ring":1,"solar":42}'
+            return 200,{'Content-Type':'application/json'},b'{"value":12}'
+        self.client=TestClient(TestServer(bridge(self.cfg,self.sessions,upstream,dashboard)))
         await self.client.start_server()
         self.headers={'X-NVT-Admin-Edge':self.cfg['edge'],'X-NVT-Admin-Site':HOST,
                       'X-NVT-Admin-Origin':'https://'+HOST,'X-NVT-Admin-IP':SOURCE}
@@ -55,7 +70,7 @@ class RemoteAdmin(unittest.IsolatedAsyncioTestCase):
     async def test_auth_required_and_route_limits(self):
         r=await self.client.get('/admin',headers=self.headers,allow_redirects=False)
         self.assertEqual(r.status,303)
-        for path in ['/api/bms','/admin?x=1','/lan/state','/admin/']:
+        for path in ['/api/bms?bad=1','/admin?x=1','/camera.jpg','/admin/']:
             self.assertEqual((await self.client.get(path,headers=self.headers)).status,404)
         r=await self.client.post('/admin',headers=self.headers,json={'action':'status'})
         self.assertEqual(r.status,401)
@@ -76,9 +91,10 @@ class RemoteAdmin(unittest.IsolatedAsyncioTestCase):
         self.assertIn("nonce-test",r.headers['Content-Security-Policy'])
         html=await r.text()
         self.assertIn('Thoat Remote Admin',html)
-        self.assertIn('function leave(){location.assign("https://'+DASHBOARD+'/");return;',html)
+        self.assertIn('Tiếp tục Dashboard admin',html)
+        self.assertIn('Đăng nhập tài khoản khác',html)
         self.assertIn('href="https://'+DASHBOARD+'/"',html)
-        for d in [{'action':'cloud31','enable':False},{'action':'ops4'},{'action':'adminHome29'},{'action':'adminOther30'},{'action':'tool','id':'tailscaled','op':'stop'}]:
+        for d in [{'action':'cloud31','enable':False},{'action':'ops4'},{'action':'adminOther30'},{'action':'tool','id':'tailscaled','op':'stop'}]:
             self.assertEqual((await self.client.post('/admin',headers=h,json=d)).status,403)
         data={'action':'tool','id':'tailscaled','op':'restart','password':'local-admin'}
         self.assertEqual((await self.client.post('/admin',headers=h,json=data)).status,200)
@@ -87,6 +103,34 @@ class RemoteAdmin(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.client.post('/admin',headers=h,json=data)).status,401)
         self.assertEqual((await self.login(otp=otp)).status,401)
         self.assertEqual(Sessions(self.cfg,self.state).last,self.sessions.last)
+    async def test_admin_dashboard_ticket_readonly_and_revocation(self):
+        r=await self.login()
+        token=r.cookies[COOKIE].value
+        h={**self.headers,'Cookie':COOKIE+'='+token}
+        self.assertEqual((await self.client.get('/api/bms',headers=h)).status,401)
+        self.assertEqual((await self.client.post('/admin',headers=h,json={'action':'adminHome29','password':'wrong-password'})).status,401)
+        self.assertEqual((await self.client.get('/dashboard',headers=h,allow_redirects=False)).status,303)
+        r=await self.client.post('/admin',headers=h,json={'action':'adminHome29','password':'local-admin','ticket':'injected'})
+        self.assertEqual(r.status,200)
+        self.assertNotIn('Set-Cookie',r.headers)
+        self.assertEqual(self.called[-1][1],{'action':'adminHome29','password':'local-admin'})
+        self.assertEqual(self.sessions.dashboard[token],'t'*43)
+        r=await self.client.get('/dashboard?view=phone&ui=3',headers=h)
+        self.assertEqual(r.status,200)
+        body=await r.text()
+        self.assertIn('"edit": false',body)
+        self.assertIn('"camera": false',body)
+        self.assertIn('Về Admin',body)
+        self.assertNotIn('t'*43,body)
+        r=await self.client.get('/lan/state',headers=h)
+        self.assertEqual(await r.json(),{'lanControl':False,'solar':42})
+        for path in ['/camera.jpg','/bms-control/api/session','/dashboard?ticket=x','/profile?view=phone&view=wall']:
+            self.assertEqual((await self.client.get(path,headers=h)).status,404)
+        for path in ['/lan/command','/profile?view=phone']:
+            self.assertEqual((await self.client.post(path,headers=h,json={})).status,404)
+        await self.client.post('/logout',headers=h,allow_redirects=False)
+        self.assertEqual((await self.client.get('/api/bms',headers=h)).status,401)
+        self.assertNotIn(token,self.sessions.dashboard)
     async def test_throttle_persists_and_session_expiry(self):
         for _ in range(5):
             self.assertEqual((await self.login(password='invalid-password')).status,401)
@@ -140,7 +184,8 @@ class DashboardNavigation(unittest.TestCase):
         body=(b'<html><script>function leave(){if(!password||busy)return;run("adminHome29",{})}'
               b"el('url22').href='https://'+location.hostname+':8446/';</script></html>")
         out=remote_admin_html(body,{'host':HOST,'dashboard_host':DASHBOARD})
-        self.assertIn(b'function leave(){location.assign("https://nvt-home.example.workers.dev/");return;',out)
+        self.assertIn('Tiếp tục Dashboard admin'.encode(),out)
+        self.assertIn(b'location.assign("https://nvt-home.example.workers.dev/")',out)
         self.assertIn(b"el('url22').href='https://nvt-home.example.workers.dev/';",out)
         self.assertNotIn(b':8446/',out)
         for bad in ('https://bad.example',HOST,'x.example.workers.dev/path','x.example.workers.dev"'):

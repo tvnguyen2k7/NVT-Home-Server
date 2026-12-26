@@ -8,9 +8,16 @@ export default {
     const ip = req.headers.get('CF-Connecting-IP');
     if (url.protocol !== 'https:' || !ip || ip.length > 64) return deny(403);
     if (!env.ADMIN_VPC || !/^[a-f0-9]{64}$/.test(env.ADMIN_EDGE_KEY || '')) return deny(503);
-    const routes = req.method === 'GET' ? ['/', '/admin'] :
+    const routes = req.method === 'GET' ? ['/', '/admin','/dashboard','/me','/profile','/lan/state','/lan/solar','/api/bms','/api/health','/api/history','/mq-day.png','/mq-night.png'] :
       req.method === 'POST' ? ['/login','/logout','/admin'] : [];
-    if (!routes.includes(url.pathname) || url.search) return deny(404);
+    if (!routes.includes(url.pathname) || url.search.length>128) return deny(404);
+    if (url.search) {
+      const params=url.searchParams, keys=[...params.keys()];
+      if (new Set(keys).size!==keys.length || !['/dashboard','/profile'].includes(url.pathname) ||
+          !keys.every(k=>k==='view'||(k==='ui'&&url.pathname==='/dashboard')) ||
+          !['phone','tablet','desktop','wall'].includes(params.get('view')) ||
+          (params.has('ui')&&params.get('ui')!=='3')) return deny(404);
+    } else if(url.pathname==='/profile') return deny(404);
     const origin = req.headers.get('Origin');
     if ((req.method === 'POST' || origin) && origin !== url.origin) return deny(403);
     const headers = new Headers({
@@ -22,7 +29,7 @@ export default {
       .filter(s=>s.startsWith('__Host-nvtadmin='));
     if (cookies.length === 1) headers.set('Cookie', cookies[0]);
     try {
-      const r = await env.ADMIN_VPC.fetch('http://nvt-admin.internal'+url.pathname,
+      const r = await env.ADMIN_VPC.fetch('http://nvt-admin.internal'+url.pathname+url.search,
         {method:req.method, headers, body:req.method==='POST'?req.body:undefined,redirect:'manual'});
       if (r.status >= 300 && r.status < 400 &&
           !(r.status === 303 && ['/','/admin'].includes(r.headers.get('Location')))) return deny(502);
