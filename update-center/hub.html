@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#0b1927">
+<title>NVT Hub</title>
+<link rel="manifest" href="/hub/manifest.webmanifest">
+<link rel="icon" href="/hub/icon-192.png">
+<link rel="apple-touch-icon" href="/hub/icon-192.png">
+<link rel="stylesheet" href="/hub/style.css">
+<script defer src="/hub/app.js"></script>
+</head>
+<body>
+<main class="shell">
+<header>
+<div class="brand"><img src="/hub/icon-192.png" alt="" width="52" height="52"><div><h1>NVT Hub</h1><p>Trang truy cập TX3</p></div></div>
+<button id="install" class="subtle" hidden>Thêm ứng dụng</button>
+</header>
+<div class="tabs" role="group" aria-label="Chọn mạng">
+<button id="lan" type="button" aria-pressed="true">Trong nhà · LAN</button>
+<button id="remote" type="button" aria-pressed="false">Ngoài nhà</button>
+</div>
+<div class="mode-info"><span class="dot"></span><span id="mode-hint">Dùng Wi-Fi nhà, không cần Tailscale.</span></div>
+<div id="setup" class="panel" hidden>
+<h2>Đồng bộ liên kết</h2><p id="setup-note">Đăng nhập Update Center một lần trên trình duyệt này để lưu danh sách trang.</p>
+<a href="/" class="primary">Mở Update Center</a><button id="retry" class="subtle">Thử đồng bộ lại</button>
+</div>
+<div id="services" class="services" aria-live="polite"></div>
+<section class="panel foot">
+<div class="offline"><span id="offline-dot" class="dot waiting"></span><div><strong id="offline-status">Đang chuẩn bị truy cập ngoại tuyến…</strong><p id="offline-detail">Mở trang bằng Chrome một lần, sau đó thêm vào màn hình chính.</p></div></div>
+<div class="footeractions"><button id="refresh" class="subtle" type="button">Đồng bộ liên kết</button><button id="forget" class="quiet" type="button">Xóa danh sách đã lưu</button></div>
+<p id="feedback" role="status"></p>
+</section>
+<p class="note">Trang chỉ chứa đường dẫn. Mỗi dịch vụ vẫn đăng nhập và bảo vệ dữ liệu độc lập.</p>
+</main>
+</body>
+</html>

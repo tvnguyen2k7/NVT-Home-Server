@@ -1,6 +1,8 @@
-# NVT Update Center 1.0.3 — TX3
+# NVT Update Center 1.0.4 — TX3
 
 Trung tâm cập nhật độc lập cho TX3 Armbian/Debian, điều khiển từ trình duyệt điện thoại qua **HTTPS LAN hoặc Tailscale Serve HTTPS**. Cài một lần, sau đó không cần PowerShell hoặc máy tính cho các bản phát hành được đăng ký trong danh mục. Không thay đổi Dashboard, Remote Admin, Cloudflare, ESP32 hoặc BMS khi chỉ cài Update Center.
+
+Bản 1.0.4 thêm NVT Hub: trang điều hướng LAN/từ xa, cài lên màn hình chính và lưu danh sách liên kết trên chính điện thoại. Không công khai URL riêng, không lưu mật khẩu hay token.
 
 Bản 1.0.3 bổ sung đường HTTPS LAN trực tiếp, không cần bật Tailscale khi ở nhà. Chỉ bật LAN khi quản trị viên dùng `--enable-lan`, giữ nguyên mật khẩu, lịch sử và đường truy cập từ xa.
 
@@ -23,7 +25,7 @@ sudo python3 -I update-center/center.py install --import-bms-key --bms-repo OWNE
 
 Lệnh cuối tạo mật khẩu riêng 8–128 ký tự, đăng ký kho BMS riêng (thay OWNER/PRIVATE_BMS_REPO bằng tên kho thực tế, lưu chỉ trên TX3), sao chép deploy key BMS đã có tại `~nvt/.ssh/nvt_bms_deploy` vào thư mục riêng của root (không in key) nếu file tồn tại với quyền đúng, kiểm tra GitHub và cài hai systemd service tự khởi động. Không cài gói apt, không ghi đè repo Home/BMS đang chạy, không thay đổi các service cũ. Cần systemd, Python 3.9+, Git, OpenSSH và ít nhất 512 MiB dung lượng trống. Để dùng Tailscale từ xa cần kết nối Tailscale; HTTPS LAN cần openssl và ip. Nếu GitHub BMS lỗi, Home/Remote vẫn dùng được; chạy lại `sudo python3 -I /opt/nvt-update-center/center.py import-bms-key --bms-repo OWNER/PRIVATE_BMS_REPO` sau khi xác minh deploy key read-only trên GitHub.
 
-**Chỉ tiếp tục khi thấy `NVT UPDATE CENTER 1.0.3 OK`.**
+**Chỉ tiếp tục khi thấy `NVT UPDATE CENTER 1.0.4 OK`.**
 
 ```bash
 sudo tailscale serve status
@@ -69,6 +71,25 @@ sudo python3 -I /opt/nvt-update-center/center.py status
 
 Tắt riêng LAN, giữ Tailscale: chạy lại `sudo python3 -I update-center/center.py install --disable-lan` từ repo đã cập nhật. Nếu cần bỏ tin cậy CA trên điện thoại, xóa chứng chỉ NVT Update Center LAN CA trong cài đặt Android.
 
+## 1c. NVT Hub — một trang truy cập TX3
+
+Sau khi cài Update Center 1.0.3 và mở LAN thành công, cập nhật lên 1.0.4 khi không có tác vụ đang chạy:
+
+```bash
+cd ~/NVT-Home-Server
+git pull --ff-only
+sudo python3 -I update-center/center.py install --hub-cloud-dashboard https://dashboard.example.org --hub-cloud-admin https://admin.example.org --hub-cloud-bms https://bms.example.org
+```
+
+Thay 3 URL ví dụ bằng URL Cloudflare thực tế của hệ thống; bỏ tùy chọn không sử dụng. Các giá trị chỉ ghi vào cấu hình riêng trên TX3, giữ khi nâng cấp; dùng `off` để xóa một địa chỉ. NVT Hub tự lấy IP LAN, cổng Update Center, hostname/IP Tailscale đã cấu hình. Các cổng Dashboard 8446, Admin 8445 LAN / 9443 Tailscale và BMS 8765 là cấu hình chuẩn của dự án. Không tự mở hoặc đổi port, không kiểm tra tình trạng dịch vụ chỉ bằng việc có liên kết.
+
+1. Đăng nhập Update Center qua HTTPS LAN đã tin cậy. Bấm **Mở NVT Hub · Tất cả trang TX3**. Trang ở đường dẫn `/hub/`.
+2. Đợi thông báo **Sẵn sàng mở trang khi đổi mạng**. Chrome → menu ba chấm → **Thêm vào màn hình chính** hoặc **Cài đặt ứng dụng**. Nếu trình duyệt không hỗ trợ Service Worker hoặc bộ nhớ lưu trữ, trang báo chưa sẵn sàng.
+3. Mở biểu tượng NVT Hub, chọn **Trong nhà · LAN** hoặc **Ngoài nhà**. Dashboard và Admin có liên kết Cloudflare / Tailscale tùy cấu hình, BMS Monitor dùng LAN / Tailscale, BMS App Bridge Cloudflare dùng cho app BMS; Update Center từ xa cần Tailscale. Các dịch vụ tự yêu cầu đăng nhập của riêng chúng.
+4. Khi đổi liên kết: cập nhật cấu hình riêng từ SSH, mở Update Center, đăng nhập, mở Hub và nhấn **Đồng bộ liên kết**. Xóa danh sách lưu trên điện thoại nếu không còn dùng.
+
+Service Worker chỉ lưu bộ khởi chạy tĩnh và chỉ trong scope `/hub/`; không chặn trang Update Center hay API, không lưu cookie, mật khẩu, token, trạng thái thiết bị hoặc lịch sử. Danh sách URL không chứa bí mật được tải từ `/api/hub` yêu cầu phiên đăng nhập, lưu localStorage của riêng origin; cập nhật không xóa danh sách mạng đã lưu. Không đưa địa chỉ riêng lên GitHub, không công khai Hub qua Cloudflare. Chỉ Hub mở ngoại tuyến; các dịch vụ đích vẫn cần mạng thích hợp. Nếu xóa dữ liệu Chrome hoặc hệ điều hành thu hồi bộ nhớ đệm, mở Hub qua mạng LAN lại để đồng bộ. Khi sửa bộ khởi chạy, tăng tên cache trong cả hub.js và hub-sw.js để nhận phiên bản mới.
+
 ## 2. Sử dụng
 
 - **Kiểm tra tất cả:** đọc danh mục `update-center/releases.json` từ nhánh main của Home Server; BMS đọc phiên bản từ main của kho BMS riêng đã đăng ký trực tiếp trên TX3. Tải/pin các Git commit trong kho riêng của root, kiểm tra chúng thuộc đúng nhánh, kiểm tra tương thích. Có thể kiểm tra từng thành phần.
@@ -86,7 +107,7 @@ Tắt riêng LAN, giữ Tailscale: chạy lại `sudo python3 -I update-center/c
 | NVT BMS Monitor (TX3 + bridge nếu đã cài) | Đọc từ kho BMS private trên TX3 | main của repo BMS riêng | deploy_tx3.py + bms_app_bridge.py upgrade |
 | NVT Remote Admin | commit 158c3f3 (2026.12.26) | nvt-remote-admin | nvt_remote_admin.py upgrade |
 
-Danh mục lấy từ đúng repo `tvnguyen2k7/NVT-Home-Server`. Mỗi release Home/Remote cần SHA commit đầy đủ, version, installer và ghi chú. Thay danh mục khi phát hành bản mới; không tự lấy commit HEAD chưa đăng ký cho hai thành phần đó. Riêng BMS, chỉ đọc commit main và phiên bản trong kho BMS private đã cấu hình tại TX3; mã commit private không xuất hiện trong kho công khai. Bản BMS đang được kiểm tra phải được người dùng xác nhận trước khi cài. Home adapter hỗ trợ bộ cài dạng `dashboardNN.py check/install/rollback` với marker `nvtReleaseNN` tương ứng; BMS/Remote giữ adapter cố định. Các bản cài khác hoặc dịch vụ mới cần bổ sung adapter đã kiểm thử; không nhập lệnh shell tùy ý từ web. Không tự cập nhật Update Center hoặc hệ thống mạng từ web ở bản 1.0.3. Tự cập nhật center bằng cách chạy lại lệnh install trên SSH sau khi cập nhật kho, giữ mật khẩu/lịch sử.
+Danh mục lấy từ đúng repo `tvnguyen2k7/NVT-Home-Server`. Mỗi release Home/Remote cần SHA commit đầy đủ, version, installer và ghi chú. Thay danh mục khi phát hành bản mới; không tự lấy commit HEAD chưa đăng ký cho hai thành phần đó. Riêng BMS, chỉ đọc commit main và phiên bản trong kho BMS private đã cấu hình tại TX3; mã commit private không xuất hiện trong kho công khai. Bản BMS đang được kiểm tra phải được người dùng xác nhận trước khi cài. Home adapter hỗ trợ bộ cài dạng `dashboardNN.py check/install/rollback` với marker `nvtReleaseNN` tương ứng; BMS/Remote giữ adapter cố định. Các bản cài khác hoặc dịch vụ mới cần bổ sung adapter đã kiểm thử; không nhập lệnh shell tùy ý từ web. Không tự cập nhật Update Center hoặc hệ thống mạng từ web ở bản 1.0.4. Tự cập nhật center bằng cách chạy lại lệnh install trên SSH sau khi cập nhật kho, giữ mật khẩu/lịch sử.
 
 ## 4. Kiến trúc và dự phòng
 

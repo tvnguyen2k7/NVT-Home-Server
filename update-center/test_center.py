@@ -192,6 +192,58 @@ class HTTPTests(unittest.TestCase):
             self.assertEqual(rpc.call_count,1)
         self.assertEqual(self.req('POST','/api/logout',{},'https://'+self.host,cookie)[0],200)
         self.assertEqual(self.req('GET','/api/status',cookie=cookie)[0],401)
+    def test_hub_catalog_auth_required(self):
+        self.assertEqual(self.req('GET','/api/hub')[0],401)
+        login,headers,_=self.req('POST','/api/login',{'password':'a-long-password'},'https://'+self.host)
+        self.assertEqual(login,200)
+        cookie=headers['Set-Cookie'].split(';')[0]
+        status,headers,data=self.req('GET','/api/hub',cookie=cookie)
+        self.assertEqual(status,200);self.assertEqual(data['schema'],1)
+        self.assertEqual(headers['Cache-Control'],'no-store')
+        self.assertNotIn('hash',json.dumps(data))
+        self.assertEqual(self.req('POST','/api/logout',{},'https://'+self.host,cookie)[0],200)
+        self.assertEqual(self.req('GET','/api/hub',cookie=cookie)[0],401)
+
+
+class HubTests(unittest.TestCase):
+    def test_catalog_contains_correct_lan_and_tail_links(self):
+        auth={'host':'tx3.example.ts.net:9444','lan':{'ip':'192.168.100.25','port':9445},
+              'hub':{'tail_ip':'100.64.1.10','cloud':{'dashboard':'https://dashboard.example.org/','admin':'https://admin.example.org/','bms':'https://bms.example.org/'}},
+              'hash':'must-not-leak','salt':'also-private'}
+        catalog=c.hub_catalog(auth)
+        rows={r['id']:r for r in catalog['services']}
+        self.assertEqual(rows['dashboard']['lan'][0]['url'],'https://192.168.100.25:8446/')
+        self.assertEqual(rows['admin']['lan'][0]['url'],'https://192.168.100.25:8445/admin')
+        self.assertEqual(rows['admin']['remote'][1]['url'],'https://tx3.example.ts.net:9443/admin')
+        self.assertEqual(rows['bms']['lan'][0]['url'],'http://192.168.100.25:8765/')
+        self.assertEqual(rows['bms']['remote'][0]['url'],'http://100.64.1.10:8765/')
+        self.assertEqual(rows['update']['lan'][0]['url'],'https://192.168.100.25:9445/')
+        self.assertEqual(rows['update']['remote'][0]['url'],'https://tx3.example.ts.net:9444/')
+        self.assertNotIn('must-not-leak',json.dumps(catalog));self.assertNotIn('also-private',json.dumps(catalog))
+    def test_missing_routes_are_not_fabricated(self):
+        rows=c.hub_catalog({})['services']
+        self.assertTrue(all(not r['lan'] and not r['remote'] for r in rows))
+    def test_reject_urls_with_credentials_tokens_or_unsafe_scheme(self):
+        for bad in ('http://dashboard.example.org','javascript:alert(1)','https://u:p@dash.example.org','https://dash.example.org/?token=x','https://dash.example.org/#secret','https://dash.example.org:8080','https://dash.example.org/ a'):
+            with self.subTest(bad=bad),self.assertRaises(c.Error):c.cloud_hub_url(bad)
+        self.assertEqual(c.cloud_hub_url('https://dashboard.example.org'),'https://dashboard.example.org/')
+    def test_configuration_keeps_existing_urls_and_tail_offline(self):
+        from argparse import Namespace
+        old={'hub':{'cloud':{'dashboard':'https://dashboard.example.org/','bms':'https://bms.example.org/'},'tail_ip':'100.64.1.10'}}
+        with patch.object(c,'hub_tail_ip',side_effect=c.Error('offline')):
+            result=c.configure_hub(Namespace(hub_cloud_admin='https://admin.example.org',hub_cloud_bms='off'),old)
+        self.assertEqual(result['tail_ip'],'100.64.1.10')
+        self.assertEqual(result['cloud'],{'dashboard':'https://dashboard.example.org/','admin':'https://admin.example.org/'})
+        self.assertIn('bms',old['hub']['cloud'])
+    def test_assets_manifest_scope_and_cache_allowlist(self):
+        root=Path(c.__file__).parent
+        manifest=json.loads((root/'hub.webmanifest').read_text())
+        self.assertEqual(manifest['scope'],'/hub/')
+        self.assertEqual(manifest['start_url'],'/hub/')
+        for _,(file,kind) in c.HUB_ASSETS.items():self.assertTrue((root/file).is_file())
+        sw=(root/'hub-sw.js').read_text()
+        self.assertNotIn('/api/',sw)
+        self.assertIn('ASSETS.includes(u.pathname)',sw)
 
 class LanPolicyTests(unittest.TestCase):
     def test_rfc1918_only(self):

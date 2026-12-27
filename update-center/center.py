@@ -26,10 +26,11 @@ import tarfile
 import tempfile
 import threading
 import time
+from urllib.parse import urlsplit
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-VERSION = '1.0.3'
+VERSION = '1.0.4'
 PASSWORD_MIN = 8
 PASSWORD_MAX = 128
 BASE = Path('/opt/nvt-update-center')
@@ -67,6 +68,19 @@ OBSERVE = {'AdGuard Home':'AdGuardHome.service','Tailscale':'tailscaled.service'
 SHA = re.compile(r'[0-9a-f]{40}')
 SAFE_VERSION = re.compile(r'[A-Za-z0-9][A-Za-z0-9._-]{0,39}')
 COOKIE = '__Host-nvtupdate'
+HUB_ASSETS = {
+    '/hub/': ('hub.html','text/html; charset=utf-8'),
+    '/hub/app.js': ('hub.js','text/javascript; charset=utf-8'),
+    '/hub/style.css': ('hub.css','text/css; charset=utf-8'),
+    '/hub/sw.js': ('hub-sw.js','text/javascript; charset=utf-8'),
+    '/hub/manifest.webmanifest': ('hub.webmanifest','application/manifest+json'),
+    '/hub/icon-192.png': ('hub-192.png','image/png'),
+    '/hub/icon-512.png': ('hub-512.png','image/png'),
+}
+HUB_CSP = "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self'; manifest-src 'self'; worker-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+HUB_CLOUD_KEYS = ('dashboard','admin','bms')
+TAILNET_IPV4 = ipaddress.IPv4Network('100.64.0.0/10')
+
 
 class Error(RuntimeError): pass
 
@@ -633,6 +647,15 @@ class WebHandler(BaseHTTPRequestHandler):
         return json.loads(self.rfile.read(n))
     def do_GET(self):
         if not self.validate_host():return self.reply(403,{'error':'Host không hợp lệ'})
+        if self.path == '/hub':
+            return self.reply(302,b'',extra={'Location':'/hub/'})
+        if self.path in HUB_ASSETS:
+            name,kind=HUB_ASSETS[self.path]
+            return self.reply(200,(BASE/name).read_bytes(),kind,{'Content-Security-Policy':HUB_CSP})
+        if self.path=='/api/hub':
+            if not self.server.sessions.valid(self.token(),self.server.host):
+                return self.reply(401,{'error':'Cần đăng nhập Update Center để lấy danh sách liên kết'})
+            return self.reply(200,hub_catalog(self.server.auth))
         if self.path=='/lan-ca.crt':
             # Download the public CA ONLY through the existing Tailscale HTTPS origin.
             if getattr(self.server,'channel','tailscale')!='tailscale' or not self.server.host or not self.server.auth.get('lan'):
@@ -666,6 +689,59 @@ class WebHandler(BaseHTTPRequestHandler):
             ensure(data.get('op') in ('check','apply','rollback'),'Tác vụ không hợp lệ')
             return self.reply(202,rpc(data))
         except (Error,OSError,ValueError,TypeError) as e:return self.reply(400,{'error':str(e)[:220]})
+
+def cloud_hub_url(value):
+    if value == 'off': return None
+    ensure(isinstance(value,str) and 0<len(value)<=512 and not any(ch.isspace() or ord(ch)<32 for ch in value),'URL Cloudflare không hợp lệ')
+    u=urlsplit(value)
+    ensure(u.scheme=='https' and u.hostname and re.fullmatch(r'[a-z0-9-]+(?:\.[a-z0-9-]+)+',u.hostname)
+           and not u.username and not u.password and u.port in (None,443) and not u.query and not u.fragment
+           and '\\' not in value,'URL Cloudflare phải là HTTPS, không chứa tài khoản, token hoặc truy vấn')
+    return value.rstrip('/')+'/'
+
+def hub_tail_ip():
+    c=command(['/usr/bin/tailscale','ip','-4'],timeout=8)
+    ip=ipaddress.IPv4Address(c.stdout.decode().strip())
+    ensure(ip in TAILNET_IPV4,'IP Tailscale không hợp lệ')
+    return str(ip)
+
+def configure_hub(args,old):
+    saved=dict(old.get('hub') or {})
+    cloud=dict(saved.get('cloud') or {})
+    for key in HUB_CLOUD_KEYS:
+        value=getattr(args,'hub_cloud_'+key,None)
+        if value is not None:
+            url=cloud_hub_url(value)
+            if url:cloud[key]=url
+            else:cloud.pop(key,None)
+    saved['cloud']=cloud
+    try:saved['tail_ip']=hub_tail_ip()
+    except (Error,OSError,ValueError,sp.SubprocessError):pass
+    return saved
+
+def hub_catalog(auth):
+    # All personal URL values are derived locally or passed privately at install time.
+    # No network requests, credentials, service tokens or secrets are returned.
+    lan=auth.get('lan');host=auth.get('host')
+    ip=lan['ip'] if lan else None
+    dns=host.split(':')[0] if host else None
+    hub=auth.get('hub') or {};cloud=hub.get('cloud') or {}
+    tail_ip=hub.get('tail_ip')
+    def opt(label,url):
+        return {'label':label,'url':url} if url else None
+    def row(key,local,remote):
+        return {'id':key,'lan':[v for v in local if v],'remote':[v for v in remote if v]}
+    return {'schema':1,'services':[
+        row('dashboard',[opt('Mở Dashboard',f'https://{ip}:8446/' if ip else None)],
+            [opt('Cloudflare',cloud.get('dashboard')),opt('Tailscale',f'https://{dns}:8446/' if dns else None)]),
+        row('admin',[opt('Mở Admin',f'https://{ip}:8445/admin' if ip else None)],
+            [opt('Remote Admin · Cloudflare',cloud.get('admin')),opt('Admin · Tailscale',f'https://{dns}:9443/admin' if dns else None)]),
+        row('bms',[opt('Mở BMS Monitor',f'http://{ip}:8765/' if ip else None)],
+            [opt('BMS Monitor · Tailscale',f'http://{tail_ip}:8765/' if tail_ip else None),
+             opt('BMS App Bridge · Cloudflare',cloud.get('bms'))]),
+        row('update',[opt('Mở Update Center',lan_url(lan))],
+            [opt('Tailscale','https://'+host+'/' if host else None)])
+    ]}
 
 def lan_url(lan):
     if not lan:return None
@@ -916,7 +992,7 @@ def pre_install(args):
 
 def setup(args):
     host,lan=pre_install(args); src=Path(__file__).resolve().parent
-    files=['center.py','index.html','style.css','app.js']
+    files=['center.py','index.html','style.css','app.js']+[asset[0] for asset in HUB_ASSETS.values()]
     for n in files:ensure((src/n).is_file(),'Thiếu '+n)
     compile((src/'center.py').read_bytes(),'center.py','exec')
     state=read(DATA/'state.json') if (DATA/'state.json').exists() else {}
@@ -929,7 +1005,7 @@ def setup(args):
     os.chown(CONF,0,info.pw_gid)
     old_auth=read(safe_file(CONF/'web.json')) if exists(CONF/'web.json') else None
     auth=dict(old_auth) if old_auth else new_auth(host)
-    auth.update(host=host,lan=lan)
+    auth.update(host=host,lan=lan,hub=configure_hub(args,auth))
     tls_files,new_ca=prepare_lan_tls(lan)
     if args.import_bms_key:
         try:
@@ -985,7 +1061,9 @@ def setup(args):
     display_access(host,lan)
 
 def main():
-    p=argparse.ArgumentParser(description=__doc__);p.add_argument('action',choices=['check','install','worker','web','status','password','import-bms-key','clear-interrupted']);p.add_argument('--import-bms-key',action='store_true');p.add_argument('--bms-repo',help='Kho BMS private dạng owner/repo (lưu riêng trên TX3)'); g=p.add_mutually_exclusive_group();g.add_argument('--enable-lan',action='store_true');g.add_argument('--disable-lan',action='store_true');p.add_argument('--lan-ip');p.add_argument('--lan-port',type=int);a=p.parse_args()
+    p=argparse.ArgumentParser(description=__doc__);p.add_argument('action',choices=['check','install','worker','web','status','password','import-bms-key','clear-interrupted']);p.add_argument('--import-bms-key',action='store_true');p.add_argument('--bms-repo',help='Kho BMS private dạng owner/repo (lưu riêng trên TX3)'); g=p.add_mutually_exclusive_group();g.add_argument('--enable-lan',action='store_true');g.add_argument('--disable-lan',action='store_true');p.add_argument('--lan-ip');p.add_argument('--lan-port',type=int)
+    for key in HUB_CLOUD_KEYS:p.add_argument('--hub-cloud-'+key,help='URL HTTPS riêng của '+key+' (off để xóa, chỉ lưu ở TX3)')
+    a=p.parse_args()
     if a.action=='worker':return serve_worker()
     if a.action=='web':return serve_web()
     ensure(os.geteuid()==0,'Chạy với sudo')
