@@ -1,6 +1,8 @@
-# NVT Update Center 1.0.4 — TX3
+# NVT Update Center 1.0.5 — TX3
 
 Trung tâm cập nhật độc lập cho TX3 Armbian/Debian, điều khiển từ trình duyệt điện thoại qua **HTTPS LAN hoặc Tailscale Serve HTTPS**. Cài một lần, sau đó không cần PowerShell hoặc máy tính cho các bản phát hành được đăng ký trong danh mục. Không thay đổi Dashboard, Remote Admin, Cloudflare, ESP32 hoặc BMS khi chỉ cài Update Center.
+
+Bản 1.0.5 ghép Worker Cloudflare vào release TX3 tương ứng, xác minh Git commit, mã và binding; chỉ triển khai khi quản trị viên nhấn Cập nhật. Hỗ trợ đồng bộ riêng Worker nếu TX3 đã đúng bản.
 
 Bản 1.0.4 thêm NVT Hub: trang điều hướng LAN/từ xa, cài lên màn hình chính và lưu danh sách liên kết trên chính điện thoại. Không công khai URL riêng, không lưu mật khẩu hay token.
 
@@ -25,7 +27,7 @@ sudo python3 -I update-center/center.py install --import-bms-key --bms-repo OWNE
 
 Lệnh cuối tạo mật khẩu riêng 8–128 ký tự, đăng ký kho BMS riêng (thay OWNER/PRIVATE_BMS_REPO bằng tên kho thực tế, lưu chỉ trên TX3), sao chép deploy key BMS đã có tại `~nvt/.ssh/nvt_bms_deploy` vào thư mục riêng của root (không in key) nếu file tồn tại với quyền đúng, kiểm tra GitHub và cài hai systemd service tự khởi động. Không cài gói apt, không ghi đè repo Home/BMS đang chạy, không thay đổi các service cũ. Cần systemd, Python 3.9+, Git, OpenSSH và ít nhất 512 MiB dung lượng trống. Để dùng Tailscale từ xa cần kết nối Tailscale; HTTPS LAN cần openssl và ip. Nếu GitHub BMS lỗi, Home/Remote vẫn dùng được; chạy lại `sudo python3 -I /opt/nvt-update-center/center.py import-bms-key --bms-repo OWNER/PRIVATE_BMS_REPO` sau khi xác minh deploy key read-only trên GitHub.
 
-**Chỉ tiếp tục khi thấy `NVT UPDATE CENTER 1.0.4 OK`.**
+**Chỉ tiếp tục khi thấy `NVT UPDATE CENTER 1.0.5 OK`.**
 
 ```bash
 sudo tailscale serve status
@@ -85,10 +87,41 @@ Thay 3 URL ví dụ bằng URL Cloudflare thực tế của hệ thống; bỏ t
 
 1. Đăng nhập Update Center qua HTTPS LAN đã tin cậy. Bấm **Mở NVT Hub · Tất cả trang TX3**. Trang ở đường dẫn `/hub/`.
 2. Đợi thông báo **Sẵn sàng mở trang khi đổi mạng**. Chrome → menu ba chấm → **Thêm vào màn hình chính** hoặc **Cài đặt ứng dụng**. Nếu trình duyệt không hỗ trợ Service Worker hoặc bộ nhớ lưu trữ, trang báo chưa sẵn sàng.
-3. Mở biểu tượng NVT Hub, chọn **Trong nhà · LAN** hoặc **Ngoài nhà**. Dashboard và Admin có liên kết Cloudflare / Tailscale tùy cấu hình, BMS Monitor dùng LAN / Tailscale, BMS App Bridge Cloudflare dùng cho app BMS; Update Center từ xa cần Tailscale. Các dịch vụ tự yêu cầu đăng nhập của riêng chúng.
+3. Mở biểu tượng NVT Hub, chọn **Trong nhà · LAN** hoặc **Ngoài nhà**. Dashboard và Admin có liên kết Cloudflare / Tailscale tùy cấu hình, BMS Monitor dùng LAN / Tailscale, BMS Web Cloudflare mở đường dẫn /web/; bridge vẫn phục vụ app BMS; Update Center từ xa cần Tailscale. Các dịch vụ tự yêu cầu đăng nhập của riêng chúng.
 4. Khi đổi liên kết: cập nhật cấu hình riêng từ SSH, mở Update Center, đăng nhập, mở Hub và nhấn **Đồng bộ liên kết**. Xóa danh sách lưu trên điện thoại nếu không còn dùng.
 
 Service Worker chỉ lưu bộ khởi chạy tĩnh và chỉ trong scope `/hub/`; không chặn trang Update Center hay API, không lưu cookie, mật khẩu, token, trạng thái thiết bị hoặc lịch sử. Danh sách URL không chứa bí mật được tải từ `/api/hub` yêu cầu phiên đăng nhập, lưu localStorage của riêng origin; cập nhật không xóa danh sách mạng đã lưu. Không đưa địa chỉ riêng lên GitHub, không công khai Hub qua Cloudflare. Chỉ Hub mở ngoại tuyến; các dịch vụ đích vẫn cần mạng thích hợp. Nếu xóa dữ liệu Chrome hoặc hệ điều hành thu hồi bộ nhớ đệm, mở Hub qua mạng LAN lại để đồng bộ. Khi sửa bộ khởi chạy, tăng tên cache trong cả hub.js và hub-sw.js để nhận phiên bản mới.
+
+## 1d. Ghép Worker Cloudflare với release (1.0.5)
+
+Không cần Cloudflare Git auto-deploy riêng: Update Center quản lý triển khai theo **cùng Git commit** của từng thành phần. Không bật cơ chế deploy độc lập cho các Worker này vì có thể làm lệch phiên bản TX3.
+
+| Thành phần | Worker trong Git archive | Binding bắt buộc hiện hữu |
+| --- | --- | --- |
+| NVT Home Server | nvt_worker.js | NVT (VPC service) |
+| NVT BMS Monitor | bms_app_worker.js | APP (VPC service), EDGE (secret) |
+| NVT Remote Admin | nvt_admin_worker.mjs | ADMIN_VPC (VPC service), ADMIN_EDGE_KEY (secret) |
+
+**Thiết lập một lần**: Cloudflare Dashboard → API Tokens → Create Custom Token. Chọn quyền Account → Workers Scripts → Edit (tên quyền có thể là Workers Scripts Write, hoặc Individual Workers Editor nếu tài khoản hỗ trợ phạm vi từng Worker). Giới hạn tài khoản/Worker đúng mục đích; không cần quyền Tunnel, DNS, Access, storage, billing. Lấy Account ID từ trang tổng quan Workers. Không đưa token vào chat, GitHub, câu lệnh, hoặc ảnh màn hình. Không dùng Global API Key.
+
+Sau khi nâng cấp Update Center từ SSH khi không có tác vụ đang chạy:
+
+    cd ~/NVT-Home-Server
+    git pull --ff-only
+    sudo python3 -I update-center/center.py install
+    sudo python3 -I /opt/nvt-update-center/center.py cloud-configure
+
+Nhập Account ID, dán API token vào lời nhắc ẩn, kiểm tra Worker/binding và gõ YES. Ánh xạ tên Worker tự lấy từ 3 URL Cloudflare đã lưu tại NVT Hub; cấu hình lưu file root:600 riêng trên TX3. Lệnh thiết lập chỉ gọi GET để kiểm tra, không triển khai hoặc thay đổi Cloudflare. Token không xuất hiện trong lịch sử, API web hoặc GitHub. Nếu đổi token, chạy lại cloud-configure; nếu không sử dụng nữa, thu hồi token tại Cloudflare. Có thể kiểm tra lại bằng:
+
+    sudo python3 -I /opt/nvt-update-center/center.py cloud-status
+
+Mở Update Center → **Kiểm tra tất cả**. Mỗi thành phần có dòng Worker Cloudflare: mã băm 12 ký tự đang chạy và mã của release tương ứng. Khi có bản mới, **Cập nhật TX3 + Worker**; khi chỉ Worker khác mã, **Đồng bộ Worker**. Nếu cấu hình Cloudflare chưa có/không hợp lệ mà thành phần đang dùng Cloudflare, Update Center không cho cập nhật riêng TX3 để tránh trượt phiên bản. Thành phần thật sự không dùng Cloudflare vẫn hỗ trợ cập nhật TX3 riêng.
+
+Quy trình: kiểm tra release đã khóa commit, xác minh deployment một version 100% traffic, kiểm tra binding và settings; tải version Cloudflare mới **chưa deploy**, kế thừa binding từ version đang phục vụ bằng ID cụ thể (inherit), không sao chép giá trị secret. Kiểm tra version mới có đúng mã và cấu hình; cài/health check TX3 trước khi chuyển Cloudflare 100% traffic. Xác minh deployment đang hoạt động, kiểm tra HTTPS chưa đăng nhập, lưu mã TX3 và version ID cũ để khôi phục. Mã Worker thay đổi thì mới tạo version. Rollback cố gắng phục hồi cả TX3 và Worker; nếu chưa xác nhận được, khóa tác vụ mới để kiểm tra bằng SSH. Không ghi đè deployment bên ngoài đã thay đổi. Không cập nhật DNS, route, tunnel, Access policy, quyền người dùng, firmware OTA, hoặc gói hệ điều hành. Không khai báo Worker mới/đổi tên, không hỗ trợ multi-module, assets, Durable Object/migration, traffic split hoặc binding ngoài phạm vi đã kiểm thử.
+
+**Giới hạn:** đây không phải giao dịch nguyên tử xuyên TX3 và Cloudflare. Không triển khai song song từ dashboard/Git integration; có thể có gián đoạn ngắn khi chuyển phiên bản. API hiện hành: GET/POST script deployments, GET/POST Worker versions (JSON, include=modules, deploy=false). Không thể xác minh đăng nhập Cloudflare Access/OTP mà không dùng thông tin đăng nhập; kiểm tra HTTPS chỉ xác minh phản hồi chưa đăng nhập và Worker API, người dùng cần mở thử Dashboard/Admin/BMS sau cập nhật. Phiên bản cũ phải còn trên Cloudflare để khôi phục. Khi mất điện/mạng giữa giao dịch, Update Center tự khóa và không tự chạy lại; xem log root và /var/lib/nvt-update-center/backups/<job-id>/cloud.json để đối chiếu version/deployment, không dùng CLEAR trước khi xác minh hai phía. Backup trước 1.0.5 không có version Worker nên không cung cấp nút rollback ghép cặp.
+
+Phát hành Home/Remote: thêm trường worker đúng tên file vào catalog (hoặc dùng adapter cố định); file Worker phải nằm trong cùng commit được duyệt với bộ cài. BMS dùng cùng commit main đã khóa tại kho riêng. Khi thay mã TX3 Home cần tăng release/marker theo quy ước. Không đưa token, binding ID thực tế, hostname riêng, URL hoặc commit kho BMS riêng vào kho công khai.
 
 ## 2. Sử dụng
 
@@ -107,7 +140,7 @@ Service Worker chỉ lưu bộ khởi chạy tĩnh và chỉ trong scope `/hub/`
 | NVT BMS Monitor (TX3 + bridge nếu đã cài) | Đọc từ kho BMS private trên TX3 | main của repo BMS riêng | deploy_tx3.py + bms_app_bridge.py upgrade |
 | NVT Remote Admin | commit 158c3f3 (2026.12.26) | nvt-remote-admin | nvt_remote_admin.py upgrade |
 
-Danh mục lấy từ đúng repo `tvnguyen2k7/NVT-Home-Server`. Mỗi release Home/Remote cần SHA commit đầy đủ, version, installer và ghi chú. Thay danh mục khi phát hành bản mới; không tự lấy commit HEAD chưa đăng ký cho hai thành phần đó. Riêng BMS, chỉ đọc commit main và phiên bản trong kho BMS private đã cấu hình tại TX3; mã commit private không xuất hiện trong kho công khai. Bản BMS đang được kiểm tra phải được người dùng xác nhận trước khi cài. Home adapter hỗ trợ bộ cài dạng `dashboardNN.py check/install/rollback` với marker `nvtReleaseNN` tương ứng; BMS/Remote giữ adapter cố định. Các bản cài khác hoặc dịch vụ mới cần bổ sung adapter đã kiểm thử; không nhập lệnh shell tùy ý từ web. Không tự cập nhật Update Center hoặc hệ thống mạng từ web ở bản 1.0.4. Tự cập nhật center bằng cách chạy lại lệnh install trên SSH sau khi cập nhật kho, giữ mật khẩu/lịch sử.
+Danh mục lấy từ đúng repo `tvnguyen2k7/NVT-Home-Server`. Mỗi release Home/Remote cần SHA commit đầy đủ, version, installer, ghi chú và file Worker tương ứng trong cùng commit. Thay danh mục khi phát hành bản mới; không tự lấy commit HEAD chưa đăng ký cho hai thành phần đó. Riêng BMS, chỉ đọc commit main và phiên bản trong kho BMS private đã cấu hình tại TX3; mã commit private không xuất hiện trong kho công khai. Bản BMS đang được kiểm tra phải được người dùng xác nhận trước khi cài. Home adapter hỗ trợ bộ cài dạng `dashboardNN.py check/install/rollback` với marker `nvtReleaseNN` tương ứng; BMS/Remote giữ adapter cố định. Các bản cài khác hoặc dịch vụ mới cần bổ sung adapter đã kiểm thử; không nhập lệnh shell tùy ý từ web. Không tự cập nhật Update Center hoặc hệ thống mạng từ web ở bản 1.0.5. Tự cập nhật center bằng cách chạy lại lệnh install trên SSH sau khi cập nhật kho, giữ mật khẩu/lịch sử.
 
 ## 4. Kiến trúc và dự phòng
 

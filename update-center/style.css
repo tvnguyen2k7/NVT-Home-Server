@@ -3,3 +3,5 @@
 .accessurl{display:block;overflow-wrap:anywhere;text-decoration:none;color:#91e4d2;margin-top:5px}#accesspanel .serviceitem>div{min-width:0}#accesspanel .button{margin:8px 0}#accesspanel .serviceitem:first-child{margin-top:10px}
 
 .hubentry{display:flex;width:100%;margin-bottom:14px}
+
+.cloudline{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:10px 0 4px;border-top:1px solid var(--edge);margin-top:10px;font-size:13px}.cloudnote{font-size:12px;overflow-wrap:anywhere;margin:4px 0 8px}.actions button{line-height:1.25}

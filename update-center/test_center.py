@@ -19,7 +19,7 @@ REL={'version':'36','commit':'a'*40,'installer':'dashboard36.py','notes':'Test'}
 
 class CatalogTests(unittest.TestCase):
     def test_valid(self):
-        self.assertEqual(c.validate_release('home',REL),REL)
+        self.assertEqual(c.validate_release('home',REL),dict(REL,worker='nvt_worker.js'))
     def test_reject_command_and_bad_ref(self):
         for vals in ({'installer':'../../bad.py'},{'commit':'main'},{'installer':'dashboard37.py'},{'notes':'x'*501},{'version':'36;id'},{'command':'bash'}):
             with self.subTest(vals=vals), self.assertRaises(c.Error):
@@ -108,7 +108,7 @@ class WorkerTests(unittest.TestCase):
         self.w=c.Worker()
     def tearDown(self):self.patch.stop();self.tmp.cleanup()
     def test_wrong_commit_expired_or_confirmation(self):
-        self.w.state['candidates']['home']=dict(REL,result='available',epoch=time.time())
+        self.w.state['candidates']['home']=dict(REL,result='available',epoch=time.time(),cloud={'mode':'none'})
         for values in ({'commit':'b'*40,'confirm':True},{'commit':REL['commit'],'confirm':False},{'commit':REL['commit'],'confirm':True,'cmd':'id'}):
             with self.subTest(values=values),self.assertRaises(c.Error):self.w.request(dict(op='apply',target='home',**values))
         self.w.state['candidates']['home']['epoch']=time.time()-3601

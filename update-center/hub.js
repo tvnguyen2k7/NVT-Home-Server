@@ -53,7 +53,7 @@ function paint() {
       a.append(node('span',entry.label),node('span','↗'));links.append(a);
     }
     if(!row[mode].length) links.append(node('p','Chưa thiết lập địa chỉ cho chế độ này.'));
-    if(row.id==='bms'&&mode==='remote'&&row.remote.some(v=>v.label.includes('Bridge')))links.append(node('p','App Bridge dành cho app BMS; giao diện web dùng BMS Monitor qua Tailscale.'));
+
     card.append(links);$('services').append(card);
   }
   const ready=swReady&&saved;
@@ -92,7 +92,7 @@ $('forget').addEventListener('click',()=>{
 if('serviceWorker' in navigator) {
   navigator.serviceWorker.register('/hub/sw.js',{scope:'/hub/',updateViaCache:'none'}).then(()=>navigator.serviceWorker.ready).then(async reg=>{
     if(!reg.active)return;
-    const cache=await caches.open('nvt-hub-shell-v1');
+    const cache=await caches.open('nvt-hub-shell-v2');
     swReady=!!(await cache.match('/hub/')) && !!(await cache.match('/hub/app.js')) && !!(await cache.match('/hub/style.css'));
     paint();
   }).catch(()=>{paint();});

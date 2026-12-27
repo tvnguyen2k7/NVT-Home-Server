@@ -5,13 +5,15 @@
       "version": "36",
       "commit": "d28e561e37ae0d83926f080b568db0fbc2610c67",
       "installer": "dashboard36.py",
-      "notes": "Giao diện Dashboard, Solar, Admin tối ưu iPad; giữ nguyên bố cục và tài khoản."
+      "notes": "Giao diện Dashboard, Solar, Admin tối ưu iPad; giữ nguyên bố cục và tài khoản.",
+      "worker": "nvt_worker.js"
     },
     "remote": {
       "version": "2026.12.26",
       "commit": "158c3f3006a485f08048c0b84309891380aadd15",
       "installer": "nvt_remote_admin.py",
-      "notes": "Cầu nối Remote Admin, giữ mật khẩu, OTP, Worker và Tunnel."
+      "notes": "Cầu nối Remote Admin, giữ mật khẩu, OTP, Worker và Tunnel.",
+      "worker": "nvt_admin_worker.mjs"
     }
   }
 }

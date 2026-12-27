@@ -9,6 +9,7 @@ import hmac
 import http.client
 import http.cookies
 import ipaddress
+import importlib.util
 import json
 import os
 import pwd
@@ -30,7 +31,11 @@ from urllib.parse import urlsplit
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-VERSION = '1.0.4'
+# -I deliberately excludes the script directory; load only the adjacent adapter.
+_CF_SPEC = importlib.util.spec_from_file_location('nvt_cloud_workers', Path(__file__).resolve().with_name('cloud_workers.py'))
+cf = importlib.util.module_from_spec(_CF_SPEC)
+_CF_SPEC.loader.exec_module(cf)
+VERSION = '1.0.5'
 PASSWORD_MIN = 8
 PASSWORD_MAX = 128
 BASE = Path('/opt/nvt-update-center')
@@ -190,13 +195,15 @@ def fingerprint(key):
     return result
 
 def validate_release(key,r):
-    ensure(isinstance(r,dict) and set(r)=={'version','commit','installer','notes'}, 'Danh mục phát hành không hợp lệ')
+    required={'version','commit','installer','notes'}
+    ensure(isinstance(r,dict) and required<=set(r)<=required|{'worker'}, 'Danh mục phát hành không hợp lệ')
+    ensure(key in cf.WORKERS and ('worker' not in r or r['worker']==cf.WORKERS[key][0]), 'File Worker không đúng thành phần')
     ensure(all(isinstance(v,str) for v in r.values()) and SHA.fullmatch(r['commit']) and SAFE_VERSION.fullmatch(r['version']) and len(r['notes'])<=500,'Thông tin phát hành không hợp lệ')
     if key=='home': ensure(re.fullmatch(r'\d{1,4}',r['version']) and r['installer']=='dashboard'+r['version']+'.py','Bộ cài Home chưa được hỗ trợ')
     elif key=='bms': ensure(r['installer']=='update_tx3.sh','Bộ cài BMS chưa được hỗ trợ')
     elif key=='remote':ensure(r['installer']=='nvt_remote_admin.py','Bộ cài Remote Admin chưa được hỗ trợ')
     else: raise Error('Thành phần không hợp lệ')
-    return dict(r)
+    return dict(r,worker=cf.WORKERS[key][0])
 
 def private_repo():
     p=CONF/'bms-repo.json'
@@ -408,12 +415,82 @@ def install_release(key,r,src,log):
     else:py(src,r['installer'],'upgrade',log=log,input_text='YES\n',timeout=300)
     health(key,log)
 
+def cloud_urls():
+    if not exists(CONF/'web.json'):return {}
+    auth=read(safe_file(CONF/'web.json'))
+    return (auth.get('hub') or {}).get('cloud') or {}
+
+def cloud_config():
+    path=CONF/'cloud-workers.json'
+    if not exists(path):return None
+    p=safe_file(path)
+    ensure(stat.S_IMODE(p.stat().st_mode)==0o600,'Quyền tệp Cloudflare phải là root:600')
+    return cf.valid_config(read(p))
+
+def cloud_expected(key):
+    if cloud_urls().get(cf.WORKERS[key][1]):return True
+    if key=='home':return service_state('nvt-cloud.service')!='not-installed'
+    if key=='bms':return exists('/etc/nvt-bms-app/bridge.env')
+    return installed('remote')
+
+def cloud_client(key):
+    cfg=cloud_config()
+    if cfg and key in cfg['targets']:
+        url=cloud_urls().get(cf.WORKERS[key][1])
+        ensure(url and cf.worker_host(url)==cfg['targets'][key],'Địa chỉ Worker đổi; cấu hình Cloudflare lại bằng SSH')
+        return cf.Cloud(cfg,key)
+    ensure(not cloud_expected(key),'Chưa thiết lập Cloudflare cho thành phần; chạy cloud-configure qua SSH trước khi cập nhật')
+    return None
+
+def cloud_check(key,r,src):
+    client=cloud_client(key)
+    if not client:return {'mode':'none'}
+    ensure(r.get('worker')==cf.WORKERS[key][0],'Release chưa ghép Worker đúng thành phần')
+    return client.plan(cf.read_source(key,src))
+
+def cloud_summary(plan):
+    if not plan:return {'state':'unchecked'}
+    if plan.get('mode')=='none':return {'state':'not-used'}
+    state='available' if plan.get('needs') else 'current'
+    return {'state':state,'installed':plan['before']['sha256'][:12],'release':plan['desired'][:12]}
+
+def cloud_prepare(key,r,src):
+    plan=r.get('cloud')
+    ensure(isinstance(plan,dict),'Kiểm tra lại release theo cơ chế TX3 + Worker mới')
+    client=cloud_client(key)
+    if not client:
+        ensure(plan=={'mode':'none'},'Cloudflare đã đổi cấu hình; kiểm tra lại')
+        return None,None
+    ensure(plan.get('mode')=='managed','Cloudflare đã được thiết lập; kiểm tra lại release')
+    version=client.prepare(plan,cf.read_source(key,src),r)
+    return client,{'before':plan['before'],'new_version':version,'desired':plan['desired'],'attempted':False}
+
+def cloud_record(folder,record):
+    if record is not None:save(folder/'cloud.json',record)
+
+def cloud_recover(client,record):
+    if not client or not record:return None
+    return client.recover(record['before'],record['attempted'],record['new_version'],record['desired'])
+
+def restore_local(key,r,src,folder,log):
+    if fingerprint(key)!=r['baseline']:
+        if key=='home':
+            try:py(src,r['installer'],'rollback',log=log,timeout=360)
+            except Exception:restore(key,folder,log)
+        else:restore(key,folder,log)
+    ensure(fingerprint(key)==r['baseline'],'Mã chưa khôi phục đúng');health(key,log)
+
 class Worker:
     def __init__(self):
         self.path=DATA/'state.json';self.lock=threading.RLock()
         self.state=read(self.path) if self.path.exists() else {'candidates':{},'installed':{},'rollback':{},'job':None,'history':[],'blocked':False}
         if self.state.get('job') and self.state['job']['state']=='running':
             self.state['blocked']=True;self.finish('interrupted','TX3 hoặc worker đã dừng giữa tác vụ. Không tự chạy lại; kiểm tra qua SSH.')
+        # Old candidates cannot authorize a combined release.
+        stale=[k for k,v in self.state.get('candidates',{}).items() if v.get('result') in ('available','current') and 'cloud' not in v]
+        if stale:
+            for key in stale:self.state['candidates'].pop(key,None)
+            self.persist()
         self.status_cache={};self.status_at=0
     def persist(self):save(self.path,self.state)
     def event(self,message):
@@ -440,8 +517,17 @@ class Worker:
             for k,row in result['targets'].items():
                 cand=self.state['candidates'].get(k,{})
                 row['candidate']={f:v for f,v in cand.items() if f in ('version','commit','notes','checked','result','error')}
-                row['can_apply']=cand.get('result')=='available' and not self.state['blocked'] and time.time()-cand.get('epoch',0)<3600
-                row['can_rollback']=k in self.state['rollback'] and not self.state['blocked']
+                row['can_apply']=cand.get('result')=='available' and 'cloud' in cand and not self.state['blocked'] and time.time()-cand.get('epoch',0)<3600
+                row['local_current']=cand.get('local_current')
+                row['cloud']=cloud_summary(cand.get('cloud'))
+                if not cand.get('cloud'):
+                    try:
+                        if cloud_expected(k):
+                            cfg=cloud_config()
+                            row['cloud']={'state':'unchecked' if cfg and k in cfg['targets'] else 'setup'}
+                    except (OSError,Error,cf.CloudError,ValueError):row['cloud']={'state':'setup'}
+                backup=self.state['rollback'].get(k,{})
+                row['can_rollback']=bool(backup and 'cloud' in backup) and not self.state['blocked']
             j=self.state.get('job')
             result.update(version=VERSION,job=j,history=self.state['history'],blocked=self.state['blocked'],ota_url=ota_url())
             return json.loads(json.dumps(result))
@@ -457,15 +543,16 @@ class Worker:
             elif op=='apply':
                 ensure(set(req)=={'op','target','commit','confirm'} and req['confirm'] is True,'Cần xác nhận cập nhật')
                 c=self.state['candidates'].get(key,{})
-                ensure(c.get('result')=='available' and c.get('commit')==req['commit'] and time.time()-c.get('epoch',0)<3600,'Kiểm tra lại phiên bản trước khi cập nhật')
+                ensure(c.get('result')=='available' and 'cloud' in c and c.get('commit')==req['commit'] and time.time()-c.get('epoch',0)<3600,'Kiểm tra lại phiên bản trước khi cập nhật')
             else:
-                ensure(set(req)=={'op','target','confirm'} and req['confirm'] is True and key in self.state['rollback'],'Không có phiên bản để khôi phục')
+                ensure(set(req)=={'op','target','confirm'} and req['confirm'] is True and 'cloud' in self.state['rollback'].get(key,{}),'Không có bản sao TX3 + Worker để khôi phục')
             jid=time.strftime('%Y%m%d-%H%M%S')+'-'+secrets.token_hex(4)
             self.state['job']={'id':jid,'op':op,'target':key,'state':'running','started':now(),'events':[]}; self.persist()
             threading.Thread(target=self.run_job,args=(op,key,jid),daemon=True).start()
             return {'accepted':True,'id':jid}
     def check_one(self,k,releases,log):
         self.event('Kiểm tra '+TARGETS[k]['name'])
+        r=None
         try:
             ensure(installed(k),'Thành phần chưa cài trên TX3')
             ensure(k=='bms' or k in releases,'Không có danh mục phát hành từ GitHub')
@@ -473,78 +560,136 @@ class Worker:
             if k=='remote':fetch(k,log)
             verify_commit(k,r)
             with stage(k,r) as src:
-                same=code_equal(k,r,src)
-                if not same:preflight(k,r,src,log)
+                local_same=code_equal(k,r,src)
+                plan=cloud_check(k,r,src)
+                if not local_same or plan.get('needs'):preflight(k,r,src,log)
                 else:health(k,log)
-            val=dict(r,checked=now(),epoch=time.time(),result='current' if same else 'available',baseline=fingerprint(k))
+            same=local_same and not plan.get('needs')
+            val=dict(r,checked=now(),epoch=time.time(),result='current' if same else 'available',
+                     baseline=fingerprint(k),cloud=plan,local_current=local_same)
             with self.lock:
                 self.state['candidates'][k]=val
-                if same:self.state['installed'][k]={'version':r['version'],'commit':r['commit'],'identity':identity(k)[1]}
+                if local_same:self.state['installed'][k]={'version':r['version'],'commit':r['commit'],'identity':identity(k)[1]}
                 self.persist();self.status_at=0
+            self.event(('Worker đã khớp release' if not plan.get('needs') else 'Worker có mã đi kèm cần cập nhật') if plan['mode']=='managed' else 'Không dùng Cloudflare cho thành phần này')
             self.event('Đã ở phiên bản '+r['version'] if same else 'Có bản '+r['version']+' · '+r['commit'][:12]);return True
         except Exception as e:
             with self.lock:
-                self.state['candidates'][k]={'result':'error','checked':now(),'error':str(e)[:240]}; self.persist()
+                self.state['candidates'][k]={**({f:r[f] for f in ('version','commit','notes')} if r else {}),'result':'error','checked':now(),'error':str(e)[:240]}; self.persist()
             self.event('Không sẵn sàng: '+str(e)[:240]);return False
+
     def apply(self,key,jid,log):
         with self.lock:r=dict(self.state['candidates'][key]);previous=dict(self.state['installed'].get(key,{}))
         ensure(r['baseline']==fingerprint(key),'Mã hoặc cấu hình đã thay đổi từ lần kiểm tra; hãy kiểm tra lại')
         with stage(key,r) as src:
             self.event('Xác minh đúng Git commit '+r['commit'][:12]);preflight(key,r,src,log)
-            ensure(not code_equal(key,r,src),'Phiên bản này đã được cài')
-            folder=DATA/'backups'/jid; snapshot(key,folder)
+            local_change=not code_equal(key,r,src)
+            ensure(local_change== (not r['local_current']),'Trạng thái TX3 đã thay đổi; kiểm tra lại')
+            ensure(local_change or r['cloud'].get('needs'),'Phiên bản này đã được cài')
+            # Upload inactive before changing local services.
+            client,cloud=cloud_prepare(key,r,src)
+            if client:self.event('Worker đã xác minh; '+('đã tải version chưa chuyển traffic' if r['cloud']['needs'] else 'mã hiện tại khớp release'))
+            folder=DATA/'backups'/jid;snapshot(key,folder);cloud_record(folder,cloud)
             self.event('Đã chụp bản sao mã/đơn vị dịch vụ; giữ dữ liệu ứng dụng')
             with self.lock:self.state['job']['backup']=jid;self.persist()
             try:
-                self.event('Đang cài đặt và kiểm tra khởi động…');install_release(key,r,src,log)
-                ensure(code_equal(key,r,src),'Mã đã cài không khớp bản phát hành')
+                if local_change:
+                    self.event('Đang cài TX3 và kiểm tra khởi động…');install_release(key,r,src,log)
+                    ensure(code_equal(key,r,src),'Mã đã cài không khớp bản phát hành')
+                else:health(key,log);self.event('TX3 đã đúng bản; chỉ đồng bộ Worker')
+                if client:
+                    if r['cloud']['needs']:
+                        self.event('Chuyển Worker sang version đi kèm release')
+                        cloud['attempted']=True;cloud_record(folder,cloud)
+                        cloud['after']=client.deploy(cloud['before'],cloud['new_version'],cloud['desired'],cloud['before']['config'])
+                        cloud_record(folder,cloud)
+                    else:
+                        client.verify(cloud['before']);cloud['after']=cloud['before'];cloud_record(folder,cloud)
+                    client.probe();self.event('Cloudflare: version và kiểm tra HTTPS chưa đăng nhập đạt')
             except Exception:
-                self.event('Cài đặt lỗi; xác minh và thử khôi phục mã trước đó')
+                self.event('Lỗi cập nhật; thử khôi phục cả TX3 và Worker nếu đã thay đổi')
+                errors=[]
+                if client:
+                    try:
+                        cloud_recover(client,cloud)
+                        self.event('Worker đã ở version trước')
+                    except Exception:errors.append('Worker chưa xác minh khôi phục')
                 try:
-                    if fingerprint(key)!=r['baseline']:
-                        if key=='home':
-                            # Home installer has its own guarded rollback and special backup lifecycle.
-                            try:py(src,r['installer'],'rollback',log=log,timeout=360)
-                            except Exception:restore(key,folder,log)
-                        else:restore(key,folder,log)
-                    ensure(fingerprint(key)==r['baseline'],'Mã chưa khôi phục đúng');health(key,log)
-                    self.event('Mã trước đã được khôi phục, health check đạt')
-                except Exception as rollback_error:
+                    if local_change:restore_local(key,r,src,folder,log)
+                    else:health(key,log)
+                    self.event('TX3 đã khôi phục/giữ nguyên và health check đạt')
+                except Exception:errors.append('TX3 chưa khôi phục đúng')
+                if errors:
                     with self.lock:self.state['blocked']=True;self.persist()
-                    self.event('Chưa khôi phục được; cần SSH: '+str(rollback_error)[:180])
-                raise Error('Cập nhật không thành công; xem các bước và trạng thái khôi phục.')
-        record={'backup':jid,'release':{f:r[f] for f in ('version','commit','installer','notes')},'after':fingerprint(key),'previous':previous}
+                    self.event('; '.join(errors)+'; kiểm tra bằng SSH')
+                raise Error('Cập nhật TX3/Worker không thành công; xem các bước khôi phục.')
+        record={'backup':jid,'release':{f:r[f] for f in ('version','commit','installer','notes','worker')},
+                'after':fingerprint(key),'before_local':r['baseline'],'previous':previous,'local_change':local_change,'cloud':cloud}
         with self.lock:
             self.state['rollback'][key]=record
             self.state['installed'][key]={'version':r['version'],'commit':r['commit'],'identity':identity(key)[1]}
-            self.state['candidates'][key]['result']='current';self.persist()
-        self.event('Health check đạt; phiên bản '+r['version']+' đang hoạt động')
+            self.state['candidates'][key]['result']='current'
+            self.state['candidates'][key]['local_current']=True
+            if cloud:self.state['candidates'][key]['cloud'].update(before=cloud['after'],needs=False)
+            self.persist()
+        self.event('Health check đạt; release '+r['version']+' được đồng bộ')
+
     def rollback(self,key,jid,log):
         with self.lock:r=dict(self.state['rollback'][key])
         ensure(r['after']==fingerprint(key),'Thành phần đã thay đổi sau cập nhật; không ghi đè để khôi phục')
         if key=='bms':ota_idle()
-        self.event('Đang khôi phục mã trước lần cập nhật gần nhất')
-        previous_backup=DATA/'backups'/r['backup']; current_backup=DATA/'backups'/jid
+        ensure('cloud' in r,'Bản sao cũ không có thông tin Worker; kiểm tra thủ công')
+        client=cloud_client(key);cloud=r['cloud']
+        ensure(bool(client)==bool(cloud),'Cấu hình Cloudflare đã thay đổi; không tự khôi phục')
+        if client:
+            client.verify(cloud['after'])
+            prior=client.version(cloud['before']['version'])
+            ensure(prior['sha256']==cloud['before']['sha256'] and prior['config']==cloud['before']['config'],'Version Worker cũ không còn đúng')
+        self.event('Đang khôi phục TX3 và Worker của lần cập nhật gần nhất')
+        previous_backup=DATA/'backups'/r['backup'];current_backup=DATA/'backups'/jid
         snapshot(key,current_backup)
+        recovery=None
+        if client:
+            recovery={'before':cloud['after'],'new_version':cloud['before']['version'],'desired':cloud['before']['sha256'],'attempted':False}
+            cloud_record(current_backup,recovery)
         try:
-            if key=='home':
-                with stage(key,r['release']) as src:py(src,r['release']['installer'],'rollback',log=log,timeout=360)
-                health(key,log)
-            else:restore(key,previous_backup,log)
+            if r['local_change']:
+                if key=='home':
+                    with stage(key,r['release']) as src:py(src,r['release']['installer'],'rollback',log=log,timeout=360)
+                    health(key,log)
+                else:restore(key,previous_backup,log)
+            ensure(fingerprint(key)==r['before_local'],'TX3 chưa trở về đúng mã trước cập nhật')
+            if client:
+                if cloud['before']['version']!=cloud['after']['version']:
+                    recovery['attempted']=True;cloud_record(current_backup,recovery)
+                    recovery['after']=client.deploy(cloud['after'],cloud['before']['version'],cloud['before']['sha256'],cloud['before']['config'])
+                    cloud_record(current_backup,recovery)
+                else:client.verify(cloud['after'])
+                client.probe()
+            health(key,log)
         except Exception:
+            errors=[]
+            if client:
+                try:
+                    restored=cloud_recover(client,recovery)
+                    with self.lock:self.state['rollback'][key]['cloud']['after']=restored;self.persist()
+                except Exception:errors.append('Cloudflare')
             try:
                 if fingerprint(key)!=r['after']:restore(key,current_backup,log)
-                health(key,log);self.event('Khôi phục không thành công; đã giữ lại mã trước thao tác')
-            except Exception:
+                ensure(fingerprint(key)==r['after'],'Mã không đúng sau khôi phục');health(key,log)
+            except Exception:errors.append('TX3')
+            if errors:
                 with self.lock:self.state['blocked']=True;self.persist()
-                self.event('Cần kiểm tra bằng SSH; worker đã khóa')
-            raise
+                self.event('Cần kiểm tra qua SSH: '+', '.join(errors)+'; worker đã khóa')
+            else:self.event('Khôi phục không thành công; giữ lại cả TX3 và Worker trước thao tác')
+            raise Error('Khôi phục không thành công; xem kết quả từng thành phần')
         with self.lock:
             self.state['rollback'].pop(key,None);self.state['candidates'].pop(key,None)
             if r['previous']:self.state['installed'][key]=r['previous']
             else:self.state['installed'].pop(key,None)
             self.persist()
-        self.event('Khôi phục xong; health check đạt. Dữ liệu ứng dụng không bị chép đè.')
+        self.event('Khôi phục xong TX3 và Worker. Dữ liệu ứng dụng không bị chép đè.')
+
     def run_job(self,op,key,jid):
         log_dir=DATA/'logs';log_dir.mkdir(mode=0o700,exist_ok=True)
         try:
@@ -738,7 +883,7 @@ def hub_catalog(auth):
             [opt('Remote Admin · Cloudflare',cloud.get('admin')),opt('Admin · Tailscale',f'https://{dns}:9443/admin' if dns else None)]),
         row('bms',[opt('Mở BMS Monitor',f'http://{ip}:8765/' if ip else None)],
             [opt('BMS Monitor · Tailscale',f'http://{tail_ip}:8765/' if tail_ip else None),
-             opt('BMS App Bridge · Cloudflare',cloud.get('bms'))]),
+             opt('BMS Web · Cloudflare',cloud['bms'].rstrip('/')+'/web/' if cloud.get('bms') else None)]),
         row('update',[opt('Mở Update Center',lan_url(lan))],
             [opt('Tailscale','https://'+host+'/' if host else None)])
     ]}
@@ -992,7 +1137,7 @@ def pre_install(args):
 
 def setup(args):
     host,lan=pre_install(args); src=Path(__file__).resolve().parent
-    files=['center.py','index.html','style.css','app.js']+[asset[0] for asset in HUB_ASSETS.values()]
+    files=['center.py','cloud_workers.py','index.html','style.css','app.js']+[asset[0] for asset in HUB_ASSETS.values()]
     for n in files:ensure((src/n).is_file(),'Thiếu '+n)
     compile((src/'center.py').read_bytes(),'center.py','exec')
     state=read(DATA/'state.json') if (DATA/'state.json').exists() else {}
@@ -1060,8 +1205,43 @@ def setup(args):
         print('sudo tailscale serve --bg --https='+str(HTTPS_PORT)+' http://127.0.0.1:'+str(PORT))
     display_access(host,lan)
 
+def configure_cloud():
+    ensure(sys.stdin.isatty(),'Chạy cloud-configure trong phiên SSH tương tác để token không hiện trên màn hình')
+    urls=cloud_urls()
+    ensure(urls,'Chưa có địa chỉ Cloudflare trong NVT Hub')
+    old=cloud_config()
+    account=input('Cloudflare Account ID'+(' (Enter để giữ ID hiện tại)' if old else '')+': ').strip().lower()
+    if not account and old:account=old['account']
+    token=getpass.getpass('Cloudflare API token (không hiện ký tự): ').strip()
+    cfg=cf.config_from_hub(account,token,urls)
+    # GET only before committing the credential; no upload/deployment in setup.
+    for key in cfg['targets']:
+        cf.Cloud(cfg,key).inspect()
+        print(TARGETS[key]['name']+': đã xác minh Worker và binding hiện tại')
+    state=read(DATA/'state.json') if (DATA/'state.json').exists() else {}
+    ensure(not state.get('job') or state['job']['state']!='running','Có tác vụ đang chạy')
+    ensure(input('Lưu token root-only trên TX3, ghép Worker với release tương ứng? Gõ YES: ')=='YES','Đã hủy')
+    ctl('stop','nvt-update-web.service')
+    try:
+        state=read(DATA/'state.json') if (DATA/'state.json').exists() else {}
+        ensure(not state.get('job') or state['job']['state']!='running','Có tác vụ vừa bắt đầu; không thay cấu hình')
+        ctl('stop','nvt-update-worker.service')
+        try:
+            atomic(CONF/'cloud-workers.json',json.dumps(cfg,ensure_ascii=False).encode(),0o600)
+            if state:
+                state['candidates']={};save(DATA/'state.json',state)
+        finally:ctl('start','nvt-update-worker.service')
+    finally:ctl('start','nvt-update-web.service')
+    print('NVT CLOUDFLARE CONFIG OK · chưa triển khai Worker. Mở Update Center và Kiểm tra tất cả.')
+
+def cloud_status():
+    cfg=cloud_config();ensure(cfg,'Chưa cấu hình Cloudflare')
+    for key in cfg['targets']:
+        snap,_=cloud_client(key).inspect()
+        print(TARGETS[key]['name']+': Worker đang chạy · mã '+snap['sha256'][:12])
+
 def main():
-    p=argparse.ArgumentParser(description=__doc__);p.add_argument('action',choices=['check','install','worker','web','status','password','import-bms-key','clear-interrupted']);p.add_argument('--import-bms-key',action='store_true');p.add_argument('--bms-repo',help='Kho BMS private dạng owner/repo (lưu riêng trên TX3)'); g=p.add_mutually_exclusive_group();g.add_argument('--enable-lan',action='store_true');g.add_argument('--disable-lan',action='store_true');p.add_argument('--lan-ip');p.add_argument('--lan-port',type=int)
+    p=argparse.ArgumentParser(description=__doc__);p.add_argument('action',choices=['check','install','worker','web','status','password','import-bms-key','clear-interrupted','cloud-configure','cloud-status']);p.add_argument('--import-bms-key',action='store_true');p.add_argument('--bms-repo',help='Kho BMS private dạng owner/repo (lưu riêng trên TX3)'); g=p.add_mutually_exclusive_group();g.add_argument('--enable-lan',action='store_true');g.add_argument('--disable-lan',action='store_true');p.add_argument('--lan-ip');p.add_argument('--lan-port',type=int)
     for key in HUB_CLOUD_KEYS:p.add_argument('--hub-cloud-'+key,help='URL HTTPS riêng của '+key+' (off để xóa, chỉ lưu ở TX3)')
     a=p.parse_args()
     if a.action=='worker':return serve_worker()
@@ -1069,6 +1249,8 @@ def main():
     ensure(os.geteuid()==0,'Chạy với sudo')
     if a.action=='check':pre_install(a);return
     if a.action=='install':setup(a);return
+    if a.action=='cloud-configure':configure_cloud();return
+    if a.action=='cloud-status':cloud_status();return
     if a.action=='status':
         for u in UNIT_FILES:print(u,service_state(u))
         if (DATA/'state.json').exists():
@@ -1093,4 +1275,4 @@ def main():
 
 if __name__=='__main__':
     try:main()
-    except (Error,OSError,ValueError,sp.SubprocessError) as e:sys.exit(str(e))
+    except (Error,cf.CloudError,OSError,ValueError,sp.SubprocessError) as e:sys.exit(str(e))
