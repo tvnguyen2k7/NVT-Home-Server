@@ -29,7 +29,9 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-VERSION = '1.0.0'
+VERSION = '1.0.1'
+PASSWORD_MIN = 8
+PASSWORD_MAX = 128
 BASE = Path('/opt/nvt-update-center')
 CONF = Path('/etc/nvt-update-center')
 DATA = Path('/var/lib/nvt-update-center')
@@ -561,7 +563,7 @@ class Sessions:
             t=time.monotonic();self.attempts=[x for x in self.attempts if t-x<120]
             if len(self.attempts)>=5:raise Error('Thử quá nhiều lần, hãy đợi 2 phút')
             self.attempts.append(t)
-            if not isinstance(pw,str) or not 12<=len(pw)<=128:return None
+            if not isinstance(pw,str) or not PASSWORD_MIN<=len(pw)<=PASSWORD_MAX:return None
             want=hashlib.pbkdf2_hmac('sha256',pw.encode(),bytes.fromhex(auth['salt']),310000).hex()
             if not hmac.compare_digest(want,auth['hash']):return None
             self.attempts=[];self.tokens={k:v for k,v in self.tokens.items() if v>t}
@@ -677,8 +679,9 @@ def tailscale_host():
     return host+':'+str(HTTPS_PORT)
 
 def new_auth(host):
-    pw=getpass.getpass('Tạo mật khẩu riêng cho NVT Update Center (12–128 ký tự): ')
-    ensure(12<=len(pw)<=128 and pw==getpass.getpass('Nhập lại mật khẩu: '),'Mật khẩu không trùng hoặc không đủ độ dài')
+    pw=getpass.getpass(f'Tạo mật khẩu riêng cho NVT Update Center ({PASSWORD_MIN}–{PASSWORD_MAX} ký tự): ')
+    ensure(PASSWORD_MIN<=len(pw)<=PASSWORD_MAX,f'Mật khẩu cần từ {PASSWORD_MIN} đến {PASSWORD_MAX} ký tự')
+    ensure(pw==getpass.getpass('Nhập lại mật khẩu: '),'Hai mật khẩu không trùng nhau')
     salt=secrets.token_bytes(16);return {'host':host,'salt':salt.hex(),'hash':hashlib.pbkdf2_hmac('sha256',pw.encode(),salt,310000).hex()}
 
 def write_auth(auth,info):

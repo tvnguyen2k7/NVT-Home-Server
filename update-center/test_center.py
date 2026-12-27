@@ -94,6 +94,22 @@ class AuthTests(unittest.TestCase):
     def test_session_and_logout(self):
         s=c.Sessions();self.assertIsNone(s.login('wrong-password',self.auth))
         token=s.login('a-long-password',self.auth);self.assertTrue(s.valid(token));s.revoke(token);self.assertFalse(s.valid(token))
+    def test_password_policy_boundaries(self):
+        for length in (7,8,9,128,129):
+            with self.subTest(length=length):
+                pw='a'*length
+                salt=b'x'*16
+                auth={'salt':salt.hex(),'hash':hashlib.pbkdf2_hmac('sha256',pw.encode(),salt,310000).hex()}
+                result=c.Sessions().login(pw,auth)
+                self.assertEqual(bool(result),8<=length<=128)
+    def test_new_auth_accepts_eight_and_rejects_invalid(self):
+        with patch.object(c.getpass,'getpass',side_effect=['a123456b','a123456b']):
+            auth=c.new_auth('test.example.ts.net:9444')
+            self.assertTrue(c.Sessions().login('a123456b',auth))
+            self.assertNotIn('a123456b',json.dumps(auth))
+        for first,second in [('a'*7,'a'*7),('a'*129,'a'*129),('a'*8,'b'*8)]:
+            with self.subTest(length=len(first)),patch.object(c.getpass,'getpass',side_effect=[first,second]):
+                self.assertRaises(c.Error,c.new_auth,'test.example.ts.net:9444')
     def test_rate_limit(self):
         s=c.Sessions()
         for _ in range(5):s.login('bad',self.auth)
@@ -119,6 +135,10 @@ class HTTPTests(unittest.TestCase):
         self.assertEqual(self.req('POST','/api/action',{'op':'apply'},'https://'+self.host)[0],401)
     def test_rejects_cross_origin(self):
         self.assertEqual(self.req('POST','/api/login',{'password':'a-long-password'},'https://evil.example')[0],403)
+    def test_login_eight_character_password(self):
+        password='a123456b';salt=b'x'*16
+        self.server.auth={'salt':salt.hex(),'hash':hashlib.pbkdf2_hmac('sha256',password.encode(),salt,310000).hex()}
+        self.assertEqual(self.req('POST','/api/login',{'password':password},'https://'+self.host)[0],200)
     def test_login_csrf_and_status(self):
         status,headers,data=self.req('POST','/api/login',{'password':'a-long-password'},'https://'+self.host)
         self.assertEqual(status,200);cookie=headers['Set-Cookie'];self.assertIn('Secure',cookie);self.assertIn('HttpOnly',cookie);cookie=cookie.split(';')[0]
