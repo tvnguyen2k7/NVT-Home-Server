@@ -29,7 +29,7 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-VERSION = '1.0.1'
+VERSION = '1.0.2'
 PASSWORD_MIN = 8
 PASSWORD_MAX = 128
 BASE = Path('/opt/nvt-update-center')
@@ -286,12 +286,23 @@ def preflight(key,r,src,log):
         compile((src/r['installer']).read_bytes(),r['installer'],'exec')
         ensure(read('/etc/nvt-remote-admin/config.json').get('mode')=='personal','Remote Admin không ở chế độ Personal tương thích')
 
-def http_json(port,path,headers=None):
+def http_json(port,path,headers=None,include_server=False):
     c=http.client.HTTPConnection('127.0.0.1',port,timeout=4)
     try:
         c.request('GET',path,headers=headers or {});r=c.getresponse()
-        return r.status,json.loads(r.read(262144))
+        body=json.loads(r.read(262144))
+        if include_server:return r.status,body,r.getheader('Server','')
+        return r.status,body
     finally:c.close()
+
+def legacy_bms_without_ota():
+    # The reviewed 0.5.18 release predates TX3-managed OTA (introduced in 0.5.19).
+    # A version string alone is insufficient: reject backported/custom OTA code.
+    release=bms_current()
+    source=safe_file(release/'tx3_multi_bms.py').read_bytes()
+    versions=re.findall(rb'server_version\s*=\s*["\']NVT-BMS/([0-9.]+)["\']',source)
+    return (versions==[b'0.5.18'] and not exists(release/'ota_manager.py')
+            and not re.search(rb'/api/(?:esp/)?ota/|\bota_manager\b|\bOTA\b|\bota\b',source,re.I))
 
 def ota_idle():
     # Existing bridge gate is used locally only; never log or return this credential.
@@ -302,10 +313,22 @@ def ota_idle():
     vals=dict(l.split('=',1) for l in safe_file(p).read_text().splitlines() if '=' in l)
     token=vals.get('NVT_BMS_APP_GATE_TOKEN','')
     ensure(bool(re.fullmatch(r'[0-9a-f]{64}',token)),'Không xác minh được trạng thái OTA')
-    status, body=http_json(8765,'/api/ota/status',{'X-NVT-BMS-App-Gate':token,'X-NVT-BMS-App-Role':'admin'})
-    ensure(status==200 and isinstance(body,dict),'Không đọc được trạng thái OTA; dừng cập nhật BMS')
-    job=body.get('job')
-    ensure(not job or job.get('state') in ('success','failed'),'ESP32 đang OTA hoặc chưa rõ kết quả; hãy xác minh trước khi cập nhật TX3')
+    headers={'X-NVT-BMS-App-Gate':token,'X-NVT-BMS-App-Role':'admin'}
+    status,body,server=http_json(8765,'/api/ota/status',headers,include_server=True)
+    if status==404:
+        ensure(legacy_bms_without_ota() and server.split(' ',1)[0]=='NVT-BMS/0.5.18'
+               and isinstance(body,dict) and body.get('error')=='Không tìm thấy',
+               'Không đọc được trạng thái OTA; dừng cập nhật BMS')
+        # Confirm the live legacy service recognizes the existing local admin gate.
+        # No generic 404/401/403 or unverified response is treated as idle.
+        st,session,live=http_json(8765,'/api/session',headers,include_server=True)
+        ensure(st==200 and isinstance(session,dict) and session.get('authenticated') is True
+               and live.split(' ',1)[0]=='NVT-BMS/0.5.18',
+               'Không xác thực được BMS 0.5.18; dừng cập nhật')
+        return
+    ensure(status==200 and isinstance(body,dict) and 'job' in body,'Không đọc được trạng thái OTA; dừng cập nhật BMS')
+    job=body['job']
+    ensure(job is None or (isinstance(job,dict) and job.get('state') in ('success','failed')),'ESP32 đang OTA hoặc chưa rõ kết quả; hãy xác minh trước khi cập nhật TX3')
 
 def health(key,log):
     for _ in range(20):

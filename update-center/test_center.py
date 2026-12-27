@@ -39,6 +39,47 @@ class PrivateBMSTests(unittest.TestCase):
         data=json.loads(Path(__file__).with_name('releases.json').read_text())
         self.assertEqual(set(data['releases']),{'home','remote'})
 
+class OTAPreflightTests(unittest.TestCase):
+    def test_legacy_requires_exact_version_and_no_ota_code_or_module(self):
+        with tempfile.TemporaryDirectory() as tmp,patch.object(c,'bms_current',return_value=Path(tmp)),patch.object(c,'safe_file',side_effect=Path):
+            source=Path(tmp)/'tx3_multi_bms.py'
+            source.write_text('server_version="NVT-BMS/0.5.18"')
+            self.assertTrue(c.legacy_bms_without_ota())
+            (Path(tmp)/'ota_manager.py').touch()
+            self.assertFalse(c.legacy_bms_without_ota())
+            (Path(tmp)/'ota_manager.py').unlink()
+            for extra in ('\nfrom ota_manager import OTA','\nroute="/api/ota/status"','\nroute="/api/esp/ota/start"'):
+                source.write_text('server_version="NVT-BMS/0.5.18"'+extra)
+                self.assertFalse(c.legacy_bms_without_ota())
+            source.write_text('server_version="NVT-BMS/0.5.19"')
+            self.assertFalse(c.legacy_bms_without_ota())
+    def probe(self,responses,legacy=False):
+        token='a'*64
+        with patch.object(c.Path,'exists',return_value=True),patch.object(c,'safe_file') as f,patch.object(c,'legacy_bms_without_ota',return_value=legacy),patch.object(c,'http_json',side_effect=responses) as h:
+            f.return_value.read_text.return_value='NVT_BMS_APP_GATE_TOKEN='+token
+            c.ota_idle()
+            self.assertEqual(h.call_args_list[0].args[1],'/api/ota/status')
+            return h.call_args_list
+    def test_authenticated_legacy_fallback(self):
+        calls=self.probe([(404,{'error':'Không tìm thấy'},'NVT-BMS/0.5.18 Python/3.13'),(200,{'authenticated':True},'NVT-BMS/0.5.18 Python/3.13')],True)
+        self.assertEqual(calls[1].args[1],'/api/session')
+    def test_reject_404_from_modern_or_unverified_service(self):
+        for legacy,server in [(False,'NVT-BMS/0.5.18'),(True,'NVT-BMS/0.5.19'),(True,'Other/0.5.18')]:
+            with self.subTest(legacy=legacy,server=server),self.assertRaises(c.Error):
+                self.probe([(404,{'error':'Không tìm thấy'},server)],legacy)
+    def test_reject_auth_failure_and_other_http_errors(self):
+        for http in (401,403,500):
+            with self.subTest(http=http),self.assertRaises(c.Error):
+                self.probe([(http,{},'NVT-BMS/0.5.18')],True)
+        with self.assertRaises(c.Error):
+            self.probe([(404,{'error':'Không tìm thấy'},'NVT-BMS/0.5.18'),(200,{'authenticated':False},'NVT-BMS/0.5.18')],True)
+    def test_ota_guard_idle_or_terminal_only(self):
+        for job in (None,{'state':'success'},{'state':'failed'}):
+            self.probe([(200,{'job':job},'NVT-BMS/0.5.20')])
+        for body in ({},{'job':{}},{'job':False},{'job':{'state':'unknown'}},{'job':{'state':'downloading'}}):
+            with self.subTest(body=body),self.assertRaises(c.Error):
+                self.probe([(200,body,'NVT-BMS/0.5.20')])
+
 class ArchiveTests(unittest.TestCase):
     def run_archive(self,name,kind=tarfile.REGTYPE,link=''):
         with tempfile.TemporaryDirectory() as tmp:
