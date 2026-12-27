@@ -2,6 +2,9 @@ import contextlib
 import hashlib
 import http.client
 import io
+import ipaddress
+import ssl
+import shutil
 import json
 import tempfile
 import tarfile
@@ -9,7 +12,7 @@ import threading
 import time
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import patch,Mock
 import center as c
 
 REL={'version':'36','commit':'a'*40,'installer':'dashboard36.py','notes':'Test'}
@@ -189,5 +192,91 @@ class HTTPTests(unittest.TestCase):
             self.assertEqual(rpc.call_count,1)
         self.assertEqual(self.req('POST','/api/logout',{},'https://'+self.host,cookie)[0],200)
         self.assertEqual(self.req('GET','/api/status',cookie=cookie)[0],401)
+
+class LanPolicyTests(unittest.TestCase):
+    def test_rfc1918_only(self):
+        self.assertEqual(str(c.private_lan('192.168.100.25','192.168.100.0/24')[0]),'192.168.100.25')
+        for ip,network in [('100.64.1.10','100.64.0.0/10'),('8.8.8.8','8.8.8.0/24'),('192.168.100.25','192.168.99.0/24'),('10.0.0.0','10.0.0.0/24'),('10.0.0.255','10.0.0.0/24'),('127.0.0.1','127.0.0.0/8')]:
+            with self.subTest(ip=ip,network=network),self.assertRaises(c.Error):c.private_lan(ip,network)
+    def test_ip_must_be_assigned_to_lan_interface(self):
+        data=[{'ifname':'eth0','addr_info':[{'local':'192.168.100.25','scope':'global','prefixlen':24}]}]
+        with patch.object(c.shutil,'which',return_value='/usr/sbin/ip'),patch.object(c,'command',return_value=Mock(stdout=json.dumps(data).encode())):
+            self.assertEqual(c.lan_configuration('192.168.100.25',9444),{'ip':'192.168.100.25','network':'192.168.100.0/24','port':9444})
+            with self.assertRaises(c.Error):c.lan_configuration('192.168.100.26',9444)
+            with self.assertRaises(c.Error):c.lan_configuration('192.168.100.25',0)
+    def test_saved_tailnet_host_retained_when_tailscale_off(self):
+        old={'host':'tx3.example.ts.net:9444','lan':{'ip':'192.168.100.25','network':'192.168.100.0/24','port':9444}}
+        args=Mock(enable_lan=False,disable_lan=False,lan_ip=None,lan_port=None)
+        with patch.object(c,'tailscale_host',side_effect=c.Error('offline')),patch.object(c,'lan_configuration',return_value=old['lan']):
+            self.assertEqual(c.selected_access(args,old),(old['host'],old['lan']))
+    def test_peer_rejected_before_tls(self):
+        fake=object.__new__(c.LanHTTPServer);fake.network=ipaddress.IPv4Network('192.168.100.0/24');fake.ctx=Mock()
+        raw=Mock()
+        with patch.object(c.ThreadingHTTPServer,'get_request',return_value=(raw,('192.168.99.50',1234))):
+            self.assertRaises(OSError,fake.get_request)
+        raw.close.assert_called_once();fake.ctx.wrap_socket.assert_not_called()
+    def test_sessions_scoped_by_origin(self):
+        salt=b'x'*16;auth={'salt':salt.hex(),'hash':hashlib.pbkdf2_hmac('sha256',b'a123456b',salt,310000).hex()}
+        s=c.Sessions();t=s.login('a123456b',auth,'192.168.100.25:9444')
+        self.assertTrue(s.valid(t,'192.168.100.25:9444'));self.assertFalse(s.valid(t,'tx3.example.ts.net:9444'))
+        s.revoke(t,'tx3.example.ts.net:9444');self.assertTrue(s.valid(t,'192.168.100.25:9444'))
+
+@unittest.skipUnless(shutil.which('openssl'),'OpenSSL required for TLS integration tests')
+class LanTLSTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.directory=tempfile.TemporaryDirectory();cls.path=Path(cls.directory.name)
+        cls.lan={'ip':'127.0.0.1','network':'127.0.0.0/8','port':0}
+        with patch.object(c,'CONF',cls.path),patch.object(c,'safe_file',side_effect=Path):
+            values,created=c.prepare_lan_tls(cls.lan)
+            assert created
+            for p,raw in values.items():
+                p.write_bytes(raw);p.chmod(0o600 if p.name==c.LAN_KEY else 0o644)
+    @classmethod
+    def tearDownClass(cls):cls.directory.cleanup()
+    def setUp(self):
+        salt=b'x'*16;self.host='tx3.example.ts.net:9444'
+        self.auth={'host':self.host,'lan':self.lan,'salt':salt.hex(),'hash':hashlib.pbkdf2_hmac('sha256',b'a123456b',salt,310000).hex()}
+        self.sessions=c.Sessions()
+        tls=c.lan_tls_context(self.path/c.LAN_CERT,self.path/c.LAN_KEY)
+        # Test TLS on loopback; production LanHTTPServer requires RFC1918.
+        with patch.object(c,'private_lan',return_value=(ipaddress.IPv4Address('127.0.0.1'),ipaddress.IPv4Network('127.0.0.0/8'))):
+            self.server=c.LanHTTPServer(self.lan,self.auth,self.sessions,tls)
+        self.server.host='127.0.0.1:'+str(self.server.server_port)
+        self.thread=threading.Thread(target=self.server.serve_forever,daemon=True);self.thread.start()
+    def tearDown(self):
+        self.server.shutdown();self.server.server_close();self.thread.join()
+    def req(self,method,path,data=None,host=None,origin=None,cookie=None,context=None):
+        headers={'Host':host or self.server.host}
+        if origin:headers.update({'Origin':origin,'X-NVT-Request':'1','Content-Type':'application/json'})
+        if cookie:headers['Cookie']=cookie
+        ctx=context or ssl.create_default_context(cafile=str(self.path/c.LAN_CA))
+        with contextlib.closing(http.client.HTTPSConnection('127.0.0.1',self.server.server_port,context=ctx,timeout=3)) as conn:
+            conn.request(method,path,json.dumps(data) if data is not None else None,headers)
+            r=conn.getresponse();return r.status,dict(r.getheaders()),json.loads(r.read())
+    def test_real_tls_auth_and_actions(self):
+        self.assertEqual(self.req('GET','/api/status')[0],401)
+        st,heads,data=self.req('POST','/api/login',{'password':'a123456b'},origin='https://'+self.server.host)
+        self.assertEqual(st,200);cookie=heads['Set-Cookie'].split(';')[0];self.assertIn('Secure',heads['Set-Cookie'])
+        with patch.object(c,'rpc',return_value={'test':True}) as rpc:
+            self.assertEqual(self.req('GET','/api/status',cookie=cookie)[0],200)
+            self.assertEqual(self.req('POST','/api/action',{'op':'check','target':'home'},origin='https://'+self.server.host,cookie=cookie)[0],202)
+            self.assertEqual(rpc.call_count,2)
+        self.assertFalse(self.sessions.valid(cookie.split('=',1)[1],self.host))
+    def test_origin_and_host_strict(self):
+        self.assertEqual(self.req('POST','/api/login',{'password':'a123456b'},origin='https://'+self.host)[0],403)
+        self.assertEqual(self.req('GET','/api/status',host=self.host)[0],403)
+        self.assertEqual(self.req('GET','/lan-ca.crt')[0],404)
+    def test_wrong_ca_rejected(self):
+        with self.assertRaises(ssl.SSLCertVerificationError):
+            self.req('GET','/api/status',context=ssl.create_default_context())
+    def test_ca_reused_and_signing_key_not_saved(self):
+        with patch.object(c,'CONF',self.path),patch.object(c,'safe_file',side_effect=Path):
+            values,created=c.prepare_lan_tls(self.lan)
+        self.assertFalse(created);self.assertEqual(values,{})
+        self.assertEqual({p.name for p in self.path.iterdir()},{c.LAN_KEY,c.LAN_CERT,c.LAN_CA})
+    def test_wrong_ip_certificate_rejected(self):
+        with patch.object(c,'safe_file',side_effect=Path):
+            self.assertFalse(c.cert_valid('192.168.100.25',self.path/c.LAN_CA,self.path/c.LAN_CERT,self.path/c.LAN_KEY))
 
 if __name__=='__main__':unittest.main()

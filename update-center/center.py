@@ -29,7 +29,7 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-VERSION = '1.0.2'
+VERSION = '1.0.3'
 PASSWORD_MIN = 8
 PASSWORD_MAX = 128
 BASE = Path('/opt/nvt-update-center')
@@ -40,6 +40,11 @@ SOCK = RUN / 'worker.sock'
 USER = 'nvt-update-web'
 PORT = 18749
 HTTPS_PORT = 9444
+LAN_PORT = 9444
+LAN_CERT = "lan-server.crt"
+LAN_KEY = "lan-server.key"
+LAN_CA = "lan-ca.crt"
+RFC1918 = tuple(ipaddress.IPv4Network(n) for n in ("10.0.0.0/8","172.16.0.0/12","192.168.0.0/16"))
 OWNER = 'tvnguyen2k7'
 SSH_HOST = 'github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl\n'
 HOME_FILES = ('/opt/nvt/lan.py', '/opt/nvt/admin.py')
@@ -581,7 +586,7 @@ def rpc(req):
 
 class Sessions:
     def __init__(self):self.lock=threading.Lock();self.tokens={};self.attempts=[]
-    def login(self,pw,auth):
+    def login(self,pw,auth,scope=None):
         with self.lock:
             t=time.monotonic();self.attempts=[x for x in self.attempts if t-x<120]
             if len(self.attempts)>=5:raise Error('Thử quá nhiều lần, hãy đợi 2 phút')
@@ -589,13 +594,17 @@ class Sessions:
             if not isinstance(pw,str) or not PASSWORD_MIN<=len(pw)<=PASSWORD_MAX:return None
             want=hashlib.pbkdf2_hmac('sha256',pw.encode(),bytes.fromhex(auth['salt']),310000).hex()
             if not hmac.compare_digest(want,auth['hash']):return None
-            self.attempts=[];self.tokens={k:v for k,v in self.tokens.items() if v>t}
+            self.attempts=[];self.tokens={k:v for k,v in self.tokens.items() if v[0]>t}
             if len(self.tokens)>=20:self.tokens.pop(next(iter(self.tokens)))
-            token=secrets.token_urlsafe(32);self.tokens[token]=t+1800;return token
-    def valid(self,token):
-        with self.lock:return bool(token and self.tokens.get(token,0)>time.monotonic())
-    def revoke(self,token):
-        with self.lock:self.tokens.pop(token,None)
+            token=secrets.token_urlsafe(32);self.tokens[token]=(t+1800,scope);return token
+    def valid(self,token,scope=None):
+        with self.lock:
+            value=self.tokens.get(token)
+            return bool(value and value[0]>time.monotonic() and value[1]==scope)
+    def revoke(self,token,scope=None):
+        with self.lock:
+            value=self.tokens.get(token)
+            if value and value[1]==scope:self.tokens.pop(token,None)
 
 class WebHandler(BaseHTTPRequestHandler):
     server_version='NVT-Update';sys_version=''
@@ -611,8 +620,12 @@ class WebHandler(BaseHTTPRequestHandler):
             cookie=http.cookies.SimpleCookie(self.headers.get('Cookie',''));return cookie[COOKIE].value if COOKIE in cookie else ''
         except http.cookies.CookieError:return ''
     def validate_host(self):
-        # Tailscale Serve can preserve external Host or set backend Host.
-        return self.headers.get('Host','').lower() in (self.server.host,self.server.host.split(':')[0],f'127.0.0.1:{PORT}',f'localhost:{PORT}')
+        host=self.headers.get('Host','').lower()
+        if getattr(self.server,'channel','tailscale')=='lan':
+            return host==self.server.host
+        # The HTTP loopback backend is only for Tailscale Serve, never the LAN.
+        expected=self.server.host or ''
+        return host in (expected,expected.split(':')[0],f'127.0.0.1:{PORT}',f'localhost:{PORT}') and bool(host)
     def body(self):
         ensure(self.headers.get('Transfer-Encoding') is None,'Không chấp nhận chunked request')
         ensure(self.headers.get('Content-Type','').split(';')[0]=='application/json','Yêu cầu JSON')
@@ -620,38 +633,100 @@ class WebHandler(BaseHTTPRequestHandler):
         return json.loads(self.rfile.read(n))
     def do_GET(self):
         if not self.validate_host():return self.reply(403,{'error':'Host không hợp lệ'})
+        if self.path=='/lan-ca.crt':
+            # Download the public CA ONLY through the existing Tailscale HTTPS origin.
+            if getattr(self.server,'channel','tailscale')!='tailscale' or not self.server.host or not self.server.auth.get('lan'):
+                return self.reply(404,{'error':'Chưa bật chứng chỉ LAN'})
+            try:return self.reply(200,(CONF/LAN_CA).read_bytes(),'application/x-x509-ca-cert',{'Content-Disposition':'attachment; filename="NVT-Update-LAN-CA.crt"'})
+            except OSError:return self.reply(404,{'error':'Không tìm thấy chứng chỉ LAN'})
         pages={'/':('index.html','text/html; charset=utf-8'),'/app.js':('app.js','text/javascript; charset=utf-8'),'/style.css':('style.css','text/css; charset=utf-8')}
         if self.path in pages:
             p,kind=pages[self.path];return self.reply(200,(BASE/p).read_bytes(),kind)
         if self.path not in ('/api/status','/api/history'):return self.reply(404,{'error':'Không tìm thấy'})
-        if not self.server.sessions.valid(self.token()):return self.reply(401,{'error':'Cần đăng nhập'})
+        if not self.server.sessions.valid(self.token(),self.server.host):return self.reply(401,{'error':'Cần đăng nhập'})
         try:
             data=rpc({'op':'status'})
+            data.update(access={'lan':lan_url(self.server.auth.get('lan')), 'tailscale':('https://'+self.server.auth['host']+'/') if self.server.auth.get('host') else None,'channel':getattr(self.server,'channel','tailscale')})
             if self.path=='/api/history':return self.reply(200,{'version':VERSION,'history':data['history']},extra={'Content-Disposition':'attachment; filename="nvt-update-history.json"'})
             return self.reply(200,data)
         except (OSError,Error,ValueError):return self.reply(503,{'error':'Worker chưa sẵn sàng; thử lại'})
     def do_POST(self):
-        if not self.validate_host() or self.headers.get('Origin')!='https://'+self.server.host or self.headers.get('X-NVT-Request')!='1':return self.reply(403,{'error':'Yêu cầu không cùng nguồn HTTPS'})
+        if not self.server.host or not self.validate_host() or self.headers.get('Origin')!='https://'+self.server.host or self.headers.get('X-NVT-Request')!='1':return self.reply(403,{'error':'Yêu cầu không cùng nguồn HTTPS'})
         try:
             data=self.body();ensure(isinstance(data,dict),'Yêu cầu không hợp lệ')
             if self.path=='/api/login':
                 ensure(set(data)=={'password'},'Yêu cầu không hợp lệ')
-                token=self.server.sessions.login(data['password'],self.server.auth)
+                token=self.server.sessions.login(data['password'],self.server.auth,self.server.host)
                 if not token:return self.reply(401,{'error':'Mật khẩu không đúng'})
                 return self.reply(200,{'ok':True},extra={'Set-Cookie':COOKIE+'='+token+'; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=1800'})
-            if not self.server.sessions.valid(self.token()):return self.reply(401,{'error':'Cần đăng nhập'})
+            if not self.server.sessions.valid(self.token(),self.server.host):return self.reply(401,{'error':'Cần đăng nhập'})
             if self.path=='/api/logout':
-                self.server.sessions.revoke(self.token());return self.reply(200,{'ok':True},extra={'Set-Cookie':COOKIE+'=; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=0'})
+                self.server.sessions.revoke(self.token(),self.server.host);return self.reply(200,{'ok':True},extra={'Set-Cookie':COOKIE+'=; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=0'})
             if self.path!='/api/action':return self.reply(404,{'error':'Không tìm thấy'})
             ensure(data.get('op') in ('check','apply','rollback'),'Tác vụ không hợp lệ')
             return self.reply(202,rpc(data))
         except (Error,OSError,ValueError,TypeError) as e:return self.reply(400,{'error':str(e)[:220]})
 
+def lan_url(lan):
+    if not lan:return None
+    return 'https://'+str(lan['ip'])+':'+str(lan['port'])+'/'
+
+def private_lan(ip,network):
+    ip=ipaddress.IPv4Address(ip);network=ipaddress.IPv4Network(network)
+    ensure(ip in network and ip not in (network.network_address,network.broadcast_address)
+           and any(network.subnet_of(n) for n in RFC1918),'LAN phải là IP IPv4 nội bộ RFC1918, không dùng IP Tailscale hoặc IP công cộng')
+    return ip,network
+
+class LanHTTPServer(ThreadingHTTPServer):
+    def __init__(self,lan,auth,sessions,ctx):
+        ip,network=private_lan(lan['ip'],lan['network'])
+        self.network=network;self.channel='lan';self.host=str(ip)+':'+str(lan['port'])
+        self.auth=auth;self.sessions=sessions;self.ctx=ctx;self.slots=threading.BoundedSemaphore(24)
+        super().__init__((str(ip),lan['port']),WebHandler)
+    def get_request(self):
+        raw,peer=super().get_request()
+        try:
+            # Socket peer address, not a spoofable forwarded header. Refuse before TLS.
+            if ipaddress.IPv4Address(peer[0]) not in self.network:raise OSError('Ngoài subnet LAN')
+            raw.settimeout(12)
+            return self.ctx.wrap_socket(raw,server_side=True,do_handshake_on_connect=False),peer
+        except BaseException:
+            raw.close();raise
+    def process_request(self,request,client_address):
+        if not self.slots.acquire(blocking=False):
+            self.shutdown_request(request);return
+        try:super().process_request(request,client_address)
+        except BaseException:self.slots.release();raise
+    def process_request_thread(self,request,client_address):
+        try:super().process_request_thread(request,client_address)
+        finally:self.slots.release()
+    def handle_error(self,request,client_address):
+        # TLS negotiation failures (e.g. a phone that has not imported the CA)
+        # are expected and must not flood the journal with tracebacks.
+        if isinstance(sys.exc_info()[1],(ssl.SSLError,ConnectionError,TimeoutError)):return
+        super().handle_error(request,client_address)
+
+def lan_tls_context(cert,key):
+    ctx=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER);ctx.minimum_version=ssl.TLSVersion.TLSv1_2
+    ctx.load_cert_chain(str(cert),str(key));return ctx
+
+def lan_loop(auth,sessions):
+    lan=auth['lan']
+    while True:
+        try:
+            with LanHTTPServer(lan,auth,sessions,lan_tls_context(CONF/LAN_CERT,CONF/LAN_KEY)) as server:
+                print('LAN HTTPS: '+lan_url(lan),flush=True);server.serve_forever()
+        except (OSError,ValueError,Error,ssl.SSLError) as e:
+            # LAN may not yet have its reserved address after boot. Keep remote working.
+            print('LAN HTTPS chưa sẵn sàng: '+str(e)[:160],flush=True);time.sleep(15)
+
 def serve_web():
     ensure(os.geteuid()!=0,'Không chạy web bằng root')
-    auth=read(CONF/'web.json')
+    auth=read(CONF/'web.json');sessions=Sessions()
     with ThreadingHTTPServer(('127.0.0.1',PORT),WebHandler) as server:
-        server.sessions=Sessions();server.auth=auth;server.host=auth['host'];server.serve_forever()
+        server.sessions=sessions;server.auth=auth;server.host=auth.get('host');server.channel='tailscale'
+        if auth.get('lan'):threading.Thread(target=lan_loop,args=(auth,sessions),daemon=True).start()
+        server.serve_forever()
 
 WORKER_UNIT='''# NVT Update Center managed unit
 [Unit]
@@ -673,7 +748,8 @@ WantedBy=multi-user.target
 WEB_UNIT='''# NVT Update Center managed unit
 [Unit]
 Description=NVT Update Center private web
-After=nvt-update-worker.service
+After=nvt-update-worker.service network-online.target
+Wants=network-online.target
 Requires=nvt-update-worker.service
 [Service]
 Type=simple
@@ -700,6 +776,91 @@ def tailscale_host():
     host=obj.get('Self',{}).get('DNSName','').rstrip('.').lower()
     ensure(obj.get('BackendState')=='Running' and re.fullmatch(r'[a-z0-9-]+\.[a-z0-9-]+\.ts\.net',host),'Tailscale chưa kết nối hoặc chưa có MagicDNS')
     return host+':'+str(HTTPS_PORT)
+
+def lan_configuration(ip,port):
+    ip=ipaddress.IPv4Address(ip)
+    ensure(isinstance(port,int) and 1024<=port<=65535 and port!=PORT,'Cổng LAN HTTPS không hợp lệ')
+    iptool=shutil.which('ip');ensure(iptool,'Cần lệnh ip để xác minh địa chỉ LAN')
+    data=json.loads(command([iptool,'-j','-4','addr','show'],timeout=10).stdout)
+    for interface in data:
+        if interface.get('ifname') in ('lo','tailscale0'):continue
+        for addr in interface.get('addr_info',[]):
+            if addr.get('local')!=str(ip) or addr.get('scope')!='global':continue
+            network=ipaddress.IPv4Interface(str(ip)+'/'+str(addr['prefixlen'])).network
+            private_lan(ip,network)
+            return {'ip':str(ip),'network':str(network),'port':port}
+    raise Error('IP LAN không được gán trên TX3; kiểm tra IP trong cấu hình Home Server')
+
+def selected_access(args,old):
+    existing=old.get('lan')
+    if args.disable_lan:
+        ensure(args.lan_ip is None and args.lan_port is None,'Không dùng địa chỉ LAN khi đã tắt LAN')
+        lan=None
+    elif args.enable_lan or existing:
+        ip=args.lan_ip or (existing or {}).get('ip') or read(safe_file('/opt/nvt/nvt.json'))['ip']
+        port=args.lan_port if args.lan_port is not None else (existing or {}).get('port',LAN_PORT)
+        lan=lan_configuration(ip,port)
+    else:
+        ensure(args.lan_ip is None and args.lan_port is None,'Dùng --enable-lan để cấu hình IP/cổng LAN')
+        lan=None
+    try: host=tailscale_host()
+    except (Error,OSError,ValueError,sp.SubprocessError):
+        host=old.get('host')
+        ensure(lan or host,'Tailscale chưa sẵn sàng; hoặc dùng --enable-lan')
+        if host:ensure(re.fullmatch(r'[a-z0-9-]+\.[a-z0-9-]+\.ts\.net:'+str(HTTPS_PORT),host),'Hostname Tailscale đã lưu không hợp lệ')
+        print('Tailscale chưa sẵn sàng; giữ cấu hình truy cập từ xa đã lưu (nếu có).')
+    return host,lan
+
+def cert_valid(ip,ca,cert,key):
+    try:
+        for path in (ca,cert,key):safe_file(path)
+        ensure(not key.stat().st_mode&0o007,'Khóa TLS LAN phải giữ riêng')
+        # Validate both the hostname/IP and expiry; no regeneration during routine upgrades.
+        command(['/usr/bin/openssl','verify','-CAfile',str(ca),'-verify_ip',ip,str(cert)],timeout=12)
+        for path in (ca,cert):command(['/usr/bin/openssl','x509','-checkend','1209600','-noout','-in',str(path)],timeout=12)
+        lan_tls_context(cert,key)
+        return True
+    except (Error,OSError,ValueError,sp.SubprocessError,ssl.SSLError):return False
+
+def prepare_lan_tls(lan):
+    if not lan:return {},False
+    ip=lan['ip'];ca=CONF/LAN_CA;cert=CONF/LAN_CERT;key=CONF/LAN_KEY
+    if cert_valid(ip,ca,cert,key):return {},False
+    ensure(shutil.which('openssl'),'Thiếu openssl để tạo HTTPS LAN')
+    with tempfile.TemporaryDirectory(prefix='.lan-tls-',dir=CONF) as temp:
+        d=Path(temp);ca_key=d/'ca.key';ca_crt=d/'ca.crt';leaf_key=d/'server.key';leaf_crt=d/'server.crt';csr=d/'server.csr';ext=d/'leaf.cnf'
+        # A separate CA signs exactly one leaf. The CA signing key stays in this
+        # root-only temporary directory and is discarded; only the leaf key is installed.
+        command(['/usr/bin/openssl','req','-x509','-newkey','rsa:2048','-nodes','-sha256','-days','365',
+            '-subj','/CN=NVT Update Center LAN CA','-keyout',str(ca_key),'-out',str(ca_crt),
+            '-addext','basicConstraints=critical,CA:TRUE,pathlen:0','-addext','keyUsage=critical,keyCertSign,cRLSign',
+            '-addext','nameConstraints=critical,permitted;IP:'+ip+'/255.255.255.255'],timeout=60)
+        command(['/usr/bin/openssl','req','-new','-newkey','rsa:2048','-nodes','-sha256','-subj','/CN='+ip,
+                 '-keyout',str(leaf_key),'-out',str(csr)],timeout=60)
+        ext.write_text('basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature,keyEncipherment\nextendedKeyUsage=serverAuth\nsubjectAltName=IP:'+ip+'\n')
+        command(['/usr/bin/openssl','x509','-req','-in',str(csr),'-CA',str(ca_crt),'-CAkey',str(ca_key),
+                 '-CAcreateserial','-days','365','-sha256','-extfile',str(ext),'-out',str(leaf_crt)],timeout=40)
+        leaf_key.chmod(0o600)
+        ensure(cert_valid(ip,ca_crt,leaf_crt,leaf_key),'Chứng chỉ HTTPS LAN mới không hợp lệ')
+        return {ca:ca_crt.read_bytes(),cert:leaf_crt.read_bytes(),key:leaf_key.read_bytes()},True
+
+def lan_probe(lan):
+    if not lan:return
+    ctx=ssl.create_default_context(cafile=str(CONF/LAN_CA))
+    conn=http.client.HTTPSConnection(lan['ip'],lan['port'],context=ctx,timeout=4)
+    try:
+        conn.request('GET','/api/status')
+        ensure(conn.getresponse().status==401,'LAN HTTPS phải yêu cầu đăng nhập')
+    finally:conn.close()
+
+def display_access(host,lan):
+    if lan:
+        print('LAN: '+lan_url(lan)+' (không cần Tailscale)')
+        if (CONF/LAN_CA).is_file():
+            fp=command(['/usr/bin/openssl','x509','-in',str(CONF/LAN_CA),'-noout','-fingerprint','-sha256'],timeout=10).stdout.decode().strip()
+            print('Chứng chỉ LAN CA '+fp)
+        if host:print('Tải CA qua Tailscale HTTPS: https://'+host+'/lan-ca.crt')
+    if host:print('Từ xa: https://'+host+'/ (Tailscale ON). Không dùng Funnel.')
 
 def new_auth(host):
     pw=getpass.getpass(f'Tạo mật khẩu riêng cho NVT Update Center ({PASSWORD_MIN}–{PASSWORD_MAX} ký tự): ')
@@ -734,22 +895,27 @@ def import_key():
         raise Error('Deploy key BMS chưa dùng được. Kiểm tra SSH/GitHub rồi chạy lại import-bms-key.')
     print('BMS deploy key: kết nối GitHub OK')
 
-def pre_install():
+def pre_install(args):
     ensure(os.geteuid()==0,'Chạy sudo python3 -I update-center/center.py ...')
     ensure(sys.version_info>=(3,9),'Cần Python 3.9+');ensure(Path('/run/systemd/system').is_dir(),'Cần Linux systemd trên TX3')
-    for exe in ('git','ssh','systemctl','tailscale','python3'):ensure(shutil.which(exe), 'Thiếu '+exe)
+    for exe in ('git','ssh','systemctl','python3'):ensure(shutil.which(exe), 'Thiếu '+exe)
     ensure(shutil.disk_usage('/var/lib').free>=512*1024*1024,'Ổ còn dưới 512 MiB')
     for p in (BASE,CONF,DATA):
         if exists(p):ensure(p.is_dir() and not p.is_symlink() and p.stat().st_uid==0 and not p.stat().st_mode&0o022,'Thư mục đã tồn tại không an toàn: '+str(p))
     for name in UNIT_FILES:
         p=Path('/etc/systemd/system')/name
         if exists(p):ensure(safe_file(p).read_text().startswith('# NVT Update Center managed unit'),'Không ghi đè unit khác')
-    host=tailscale_host()
-    print('TX3: Tailscale OK · '+host);print('Home:',installed('home'),'BMS:',installed('bms'),'Remote Admin:',installed('remote'))
-    return host
+    old=read(safe_file(CONF/'web.json')) if exists(CONF/'web.json') else {}
+    host,lan=selected_access(args,old)
+    if host:print('Tailscale: '+host)
+    if lan:
+        ensure(shutil.which('openssl'),'Thiếu openssl để tạo HTTPS LAN')
+        print('LAN: '+lan_url(lan)+' · subnet '+lan['network'])
+    print('Home:',installed('home'),'BMS:',installed('bms'),'Remote Admin:',installed('remote'))
+    return host,lan
 
 def setup(args):
-    host=pre_install(); src=Path(__file__).resolve().parent
+    host,lan=pre_install(args); src=Path(__file__).resolve().parent
     files=['center.py','index.html','style.css','app.js']
     for n in files:ensure((src/n).is_file(),'Thiếu '+n)
     compile((src/'center.py').read_bytes(),'center.py','exec')
@@ -761,16 +927,25 @@ def setup(args):
     ensure(info.pw_uid!=0 and info.pw_shell=='/usr/sbin/nologin','Tài khoản web không hợp lệ')
     for p,mode in [(BASE,0o755),(CONF,0o750),(DATA,0o700)]:p.mkdir(mode=mode,exist_ok=True);os.chmod(p,mode)
     os.chown(CONF,0,info.pw_gid)
-    if not (CONF/'web.json').exists():write_auth(new_auth(host),info)
-    else:
-        auth=read(safe_file(CONF/'web.json'));auth['host']=host;write_auth(auth,info)
+    old_auth=read(safe_file(CONF/'web.json')) if exists(CONF/'web.json') else None
+    auth=dict(old_auth) if old_auth else new_auth(host)
+    auth.update(host=host,lan=lan)
+    tls_files,new_ca=prepare_lan_tls(lan)
     if args.import_bms_key:
         try:
             configure_bms_repo(args.bms_repo);import_key()
         except Error as e:print('Cảnh báo:',e,'(Home/Remote vẫn có thể dùng).')
     paths={BASE/n:(src/n).read_bytes() for n in files}
     paths.update({Path('/etc/systemd/system')/n:v.encode() for n,v in UNIT_FILES.items()})
-    before={p:safe_file(p).read_bytes() if exists(p) else None for p in paths}
+    managed={p:(raw,0o644,0) for p,raw in paths.items()}
+    managed[CONF/'web.json']=(json.dumps(auth).encode(),0o640,info.pw_gid)
+    for p,raw in tls_files.items():managed[p]=(raw,0o640 if p.name==LAN_KEY else 0o644,info.pw_gid if p.name==LAN_KEY else 0)
+    # Back up permissions/group as well as bytes, including old authentication and TLS files.
+    before={}
+    for p in managed:
+        if exists(p):
+            f=safe_file(p);st=f.stat();before[p]=(f.read_bytes(),stat.S_IMODE(st.st_mode),st.st_gid)
+        else:before[p]=None
     was=all(active(n) for n in UNIT_FILES)
     if was:
         ctl('stop','nvt-update-web.service')
@@ -779,7 +954,7 @@ def setup(args):
             ctl('start','nvt-update-web.service');raise Error('Có tác vụ vừa bắt đầu; không cập nhật Update Center')
         ctl('stop','nvt-update-worker.service')
     try:
-        for p,raw in paths.items():atomic(p,raw,0o644)
+        for p,(raw,mode,gid) in managed.items():atomic(p,raw,mode);os.chown(p,0,gid)
         ctl('daemon-reload');ctl('enable','--now','nvt-update-worker.service','nvt-update-web.service')
         for _ in range(15):
             if SOCK.exists():
@@ -788,38 +963,47 @@ def setup(args):
                     try:
                         c.request('GET','/api/status');ensure(c.getresponse().status==401,'Web phải yêu cầu đăng nhập')
                     finally:c.close()
-                    ensure(all(active(n) for n in UNIT_FILES),'Dịch vụ không active');break
-                except (OSError,Error):pass
+                    ensure(all(active(n) for n in UNIT_FILES),'Dịch vụ không active');lan_probe(lan);break
+                except (OSError,Error,ssl.SSLError,http.client.HTTPException):pass
             time.sleep(1)
         else:raise Error('Update Center health check lỗi')
     except BaseException:
         command(['/usr/bin/systemctl','stop','nvt-update-web.service','nvt-update-worker.service'],check=False)
         if not was:command(['/usr/bin/systemctl','disable','nvt-update-web.service','nvt-update-worker.service'],check=False)
-        for p,raw in before.items():
-            if raw is None:p.unlink(missing_ok=True)
-            else:atomic(p,raw,0o644)
+        for p,item in before.items():
+            if item is None:p.unlink(missing_ok=True)
+            else:
+                raw,mode,gid=item;atomic(p,raw,mode);os.chown(p,0,gid)
         ctl('daemon-reload')
         if was:ctl('start','nvt-update-worker.service','nvt-update-web.service')
         raise
     print('NVT UPDATE CENTER '+VERSION+' OK · nội bộ 127.0.0.1:'+str(PORT))
-    print('Để bật HTTPS riêng trong Tailscale, kiểm tra sudo tailscale serve status trước:')
-    print('sudo tailscale serve --bg --https='+str(HTTPS_PORT)+' http://127.0.0.1:'+str(PORT))
-    print('Điện thoại: https://'+host+'/ (Tailscale ON). Không dùng Funnel.')
+    if new_ca:print('Đã tạo CA LAN riêng mới. Tải/cài chứng chỉ CA công khai trên điện thoại một lần để xác thực HTTPS.')
+    if host:
+        print('Nếu chưa cấu hình Tailscale Serve, kiểm tra sudo tailscale serve status trước:')
+        print('sudo tailscale serve --bg --https='+str(HTTPS_PORT)+' http://127.0.0.1:'+str(PORT))
+    display_access(host,lan)
 
 def main():
-    p=argparse.ArgumentParser(description=__doc__);p.add_argument('action',choices=['check','install','worker','web','status','password','import-bms-key','clear-interrupted']);p.add_argument('--import-bms-key',action='store_true');p.add_argument('--bms-repo',help='Kho BMS private dạng owner/repo (lưu riêng trên TX3)');a=p.parse_args()
+    p=argparse.ArgumentParser(description=__doc__);p.add_argument('action',choices=['check','install','worker','web','status','password','import-bms-key','clear-interrupted']);p.add_argument('--import-bms-key',action='store_true');p.add_argument('--bms-repo',help='Kho BMS private dạng owner/repo (lưu riêng trên TX3)'); g=p.add_mutually_exclusive_group();g.add_argument('--enable-lan',action='store_true');g.add_argument('--disable-lan',action='store_true');p.add_argument('--lan-ip');p.add_argument('--lan-port',type=int);a=p.parse_args()
     if a.action=='worker':return serve_worker()
     if a.action=='web':return serve_web()
     ensure(os.geteuid()==0,'Chạy với sudo')
-    if a.action=='check':pre_install();return
+    if a.action=='check':pre_install(a);return
     if a.action=='install':setup(a);return
     if a.action=='status':
         for u in UNIT_FILES:print(u,service_state(u))
         if (DATA/'state.json').exists():
             obj=read(DATA/'state.json');print(json.dumps({'blocked':obj['blocked'],'job':obj['job']},ensure_ascii=False,indent=2))
+        if exists(CONF/'web.json'):
+            auth=read(safe_file(CONF/'web.json'));display_access(auth.get('host'),auth.get('lan'))
+            if auth.get('lan'):
+                try:lan_probe(auth['lan']);print('LAN HTTPS: OK')
+                except (OSError,Error,ssl.SSLError,http.client.HTTPException) as e:print('LAN HTTPS: chưa sẵn sàng · '+str(e))
         return
     if a.action=='password':
-        write_auth(new_auth(tailscale_host()),pwd.getpwnam(USER));ctl('restart','nvt-update-web.service');return
+        old=read(safe_file(CONF/'web.json'));old.update(new_auth(old.get('host')))
+        write_auth(old,pwd.getpwnam(USER));ctl('restart','nvt-update-web.service');return
     if a.action=='import-bms-key':configure_bms_repo(a.bms_repo);import_key();return
     if a.action=='clear-interrupted':
         obj=read(DATA/'state.json');ensure(obj.get('blocked') and (not obj.get('job') or obj['job']['state']!='running'),'Chỉ mở khóa sau tác vụ gián đoạn hoặc lỗi khôi phục')

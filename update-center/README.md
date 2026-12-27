@@ -1,6 +1,8 @@
-# NVT Update Center 1.0.2 — TX3
+# NVT Update Center 1.0.3 — TX3
 
-Trung tâm cập nhật độc lập cho TX3 Armbian/Debian, điều khiển từ trình duyệt điện thoại qua **Tailscale Serve HTTPS**. Cài một lần, sau đó không cần PowerShell hoặc máy tính cho các bản phát hành được đăng ký trong danh mục. Không thay đổi Dashboard, Remote Admin, Cloudflare, ESP32 hoặc BMS khi chỉ cài Update Center.
+Trung tâm cập nhật độc lập cho TX3 Armbian/Debian, điều khiển từ trình duyệt điện thoại qua **HTTPS LAN hoặc Tailscale Serve HTTPS**. Cài một lần, sau đó không cần PowerShell hoặc máy tính cho các bản phát hành được đăng ký trong danh mục. Không thay đổi Dashboard, Remote Admin, Cloudflare, ESP32 hoặc BMS khi chỉ cài Update Center.
+
+Bản 1.0.3 bổ sung đường HTTPS LAN trực tiếp, không cần bật Tailscale khi ở nhà. Chỉ bật LAN khi quản trị viên dùng `--enable-lan`, giữ nguyên mật khẩu, lịch sử và đường truy cập từ xa.
 
 Bản 1.0.2 hỗ trợ cập nhật từ BMS TX3 0.5.18 chưa có OTA: chỉ chấp nhận khi xác minh mã cài trên TX3, nhận dạng dịch vụ đang chạy và cổng xác thực nội bộ. Bản 0.5.19 trở lên vẫn phải kiểm tra được trạng thái OTA.
 
@@ -19,9 +21,9 @@ sudo python3 -I update-center/center.py check
 sudo python3 -I update-center/center.py install --import-bms-key --bms-repo OWNER/PRIVATE_BMS_REPO
 ```
 
-Lệnh cuối tạo mật khẩu riêng 8–128 ký tự, đăng ký kho BMS riêng (thay OWNER/PRIVATE_BMS_REPO bằng tên kho thực tế, lưu chỉ trên TX3), sao chép deploy key BMS đã có tại `~nvt/.ssh/nvt_bms_deploy` vào thư mục riêng của root (không in key) nếu file tồn tại với quyền đúng, kiểm tra GitHub và cài hai systemd service tự khởi động. Không cài gói apt, không ghi đè repo Home/BMS đang chạy, không thay đổi các service cũ. Cần systemd, Python 3.9+, Git, OpenSSH, Tailscale đang kết nối và ít nhất 512 MiB dung lượng trống. Nếu GitHub BMS lỗi, Home/Remote vẫn dùng được; chạy lại `sudo python3 -I /opt/nvt-update-center/center.py import-bms-key --bms-repo OWNER/PRIVATE_BMS_REPO` sau khi xác minh deploy key read-only trên GitHub.
+Lệnh cuối tạo mật khẩu riêng 8–128 ký tự, đăng ký kho BMS riêng (thay OWNER/PRIVATE_BMS_REPO bằng tên kho thực tế, lưu chỉ trên TX3), sao chép deploy key BMS đã có tại `~nvt/.ssh/nvt_bms_deploy` vào thư mục riêng của root (không in key) nếu file tồn tại với quyền đúng, kiểm tra GitHub và cài hai systemd service tự khởi động. Không cài gói apt, không ghi đè repo Home/BMS đang chạy, không thay đổi các service cũ. Cần systemd, Python 3.9+, Git, OpenSSH và ít nhất 512 MiB dung lượng trống. Để dùng Tailscale từ xa cần kết nối Tailscale; HTTPS LAN cần openssl và ip. Nếu GitHub BMS lỗi, Home/Remote vẫn dùng được; chạy lại `sudo python3 -I /opt/nvt-update-center/center.py import-bms-key --bms-repo OWNER/PRIVATE_BMS_REPO` sau khi xác minh deploy key read-only trên GitHub.
 
-**Chỉ tiếp tục khi thấy `NVT UPDATE CENTER 1.0.2 OK`.**
+**Chỉ tiếp tục khi thấy `NVT UPDATE CENTER 1.0.3 OK`.**
 
 ```bash
 sudo tailscale serve status
@@ -38,6 +40,34 @@ sudo tailscale serve status
 Cần bật MagicDNS và HTTPS certificates cho tailnet nếu chưa có. Nếu Tailscale yêu cầu bật HTTPS, làm theo liên kết đăng nhập của Tailscale, sau đó chạy lại. Không dùng Funnel, không chuyển tiếp cổng router, không đưa cổng 18749/9444 vào Cloudflare Tunnel. Giữ nguyên cấu hình Serve cổng 9443/8446 đã có. Tailnet ACL/grants nên giới hạn 9444 cho thiết bị/tài khoản của chủ TX3.
 
 Điện thoại bật Tailscale rồi mở URL được bộ cài in ra. Thêm vào màn hình chính nếu muốn. Kiểm tra chứng chỉ HTTPS hợp lệ trước khi nhập mật khẩu.
+
+## 1b. Bổ sung HTTPS LAN (tùy chọn)
+
+Với Update Center đã cài, chỉ khi không có tác vụ đang chạy, thực hiện từ SSH trong LAN:
+
+```bash
+cd ~/NVT-Home-Server
+git pull --ff-only
+sudo python3 -I update-center/center.py install --enable-lan
+```
+
+Bộ cài mặc định lấy IP LAN từ cấu hình Home Server, đối chiếu địa chỉ thực trên interface TX3 và subnet RFC1918. Có thể dùng `--enable-lan --lan-ip IP_LAN` (thay IP_LAN bằng IP của TX3) nếu cần. Mặc định cổng LAN 9444, chỉ bind vào IP LAN cụ thể, không bind 0.0.0.0 hoặc IP Tailscale. Nếu cổng trùng dịch vụ khác, bộ cài kiểm tra không đạt và khôi phục bản trước; có thể chọn `--lan-port 9445` sau khi kiểm tra xung đột. Địa chỉ từ xa vẫn cổng 9444. Không thay đổi router, không mở port Internet, không dùng Funnel. Giữ IP LAN cố định/reservation.
+
+**Bước tin cậy chứng chỉ, một lần trên điện thoại:**
+
+1. Dùng kết nối Tailscale HTTPS hợp lệ đã có để đăng nhập Update Center. Cuối trang mục **Truy cập Update Center** chọn **Tải chứng chỉ LAN**, hoặc mở URL Tailscale ở đường dẫn `/lan-ca.crt`. Đây chỉ là chứng chỉ CA công khai khớp với HTTPS LAN của TX3, không phải khóa bí mật. Nếu muốn không bật Tailscale ngay cả lúc lấy chứng chỉ, quản trị viên có thể chuyển file `/etc/nvt-update-center/lan-ca.crt` từ TX3 qua SSH/SFTP tin cậy.
+2. Android: Cài đặt → Bảo mật và quyền riêng tư → Cài đặt bảo mật khác → Mã hóa và thông tin xác thực → Cài đặt chứng chỉ → Chứng chỉ CA. Tên menu có thể khác theo hãng máy. Chọn `NVT-Update-LAN-CA.crt` đã lấy từ TX3. Chỉ tin cậy đúng CA riêng của TX3; không bỏ qua cảnh báo HTTPS hoặc cài CA không rõ nguồn gốc.
+3. Tắt Tailscale trên điện thoại, vào Wi-Fi nhà và mở URL LAN do bộ cài in ra. Đăng nhập bằng mật khẩu Update Center hiện có.
+
+Cổng LAN dùng TLS tối thiểu 1.2, cấm peer ngoài subnet, kiểm tra Host/Origin riêng. Chứng chỉ CA dành riêng cho Update Center, giới hạn tên IP; khóa ký CA được tạo trong thư mục tạm root-only và xóa sau khi ký duy nhất một chứng chỉ máy chủ. Không dùng/copy khóa của Home Server. Mật khẩu, giới hạn đăng nhập, lịch sử dùng chung; cookie và phiên theo từng địa chỉ. Chứng chỉ được giữ khi nâng cấp nếu đúng IP và còn hạn; nếu IP đổi hoặc chứng chỉ gần hết hạn (14 ngày), chạy lại install để cấp mới và cài CA mới lên điện thoại. Chu kỳ 365 ngày. Xóa CA cũ ở điện thoại khi không còn dùng.
+
+Xem cổng LAN, trạng thái TLS và fingerprint CA bằng:
+
+```bash
+sudo python3 -I /opt/nvt-update-center/center.py status
+```
+
+Tắt riêng LAN, giữ Tailscale: chạy lại `sudo python3 -I update-center/center.py install --disable-lan` từ repo đã cập nhật. Nếu cần bỏ tin cậy CA trên điện thoại, xóa chứng chỉ NVT Update Center LAN CA trong cài đặt Android.
 
 ## 2. Sử dụng
 
@@ -56,11 +86,11 @@ Cần bật MagicDNS và HTTPS certificates cho tailnet nếu chưa có. Nếu T
 | NVT BMS Monitor (TX3 + bridge nếu đã cài) | Đọc từ kho BMS private trên TX3 | main của repo BMS riêng | deploy_tx3.py + bms_app_bridge.py upgrade |
 | NVT Remote Admin | commit 158c3f3 (2026.12.26) | nvt-remote-admin | nvt_remote_admin.py upgrade |
 
-Danh mục lấy từ đúng repo `tvnguyen2k7/NVT-Home-Server`. Mỗi release Home/Remote cần SHA commit đầy đủ, version, installer và ghi chú. Thay danh mục khi phát hành bản mới; không tự lấy commit HEAD chưa đăng ký cho hai thành phần đó. Riêng BMS, chỉ đọc commit main và phiên bản trong kho BMS private đã cấu hình tại TX3; mã commit private không xuất hiện trong kho công khai. Bản BMS đang được kiểm tra phải được người dùng xác nhận trước khi cài. Home adapter hỗ trợ bộ cài dạng `dashboardNN.py check/install/rollback` với marker `nvtReleaseNN` tương ứng; BMS/Remote giữ adapter cố định. Các bản cài khác hoặc dịch vụ mới cần bổ sung adapter đã kiểm thử; không nhập lệnh shell tùy ý từ web. Không tự cập nhật Update Center hoặc hệ thống mạng từ web ở bản 1.0.2. Tự cập nhật center bằng cách chạy lại lệnh install trên SSH sau khi cập nhật kho, giữ mật khẩu/lịch sử.
+Danh mục lấy từ đúng repo `tvnguyen2k7/NVT-Home-Server`. Mỗi release Home/Remote cần SHA commit đầy đủ, version, installer và ghi chú. Thay danh mục khi phát hành bản mới; không tự lấy commit HEAD chưa đăng ký cho hai thành phần đó. Riêng BMS, chỉ đọc commit main và phiên bản trong kho BMS private đã cấu hình tại TX3; mã commit private không xuất hiện trong kho công khai. Bản BMS đang được kiểm tra phải được người dùng xác nhận trước khi cài. Home adapter hỗ trợ bộ cài dạng `dashboardNN.py check/install/rollback` với marker `nvtReleaseNN` tương ứng; BMS/Remote giữ adapter cố định. Các bản cài khác hoặc dịch vụ mới cần bổ sung adapter đã kiểm thử; không nhập lệnh shell tùy ý từ web. Không tự cập nhật Update Center hoặc hệ thống mạng từ web ở bản 1.0.3. Tự cập nhật center bằng cách chạy lại lệnh install trên SSH sau khi cập nhật kho, giữ mật khẩu/lịch sử.
 
 ## 4. Kiến trúc và dự phòng
 
-- Web user không có sudo, chỉ bind 127.0.0.1:18749, bảo vệ bởi mật khẩu riêng (PBKDF2-SHA256), giới hạn đăng nhập, phiên 30 phút, cookie Secure/HttpOnly/SameSite và kiểm tra Origin cho POST. Web giao tiếp qua Unix socket chỉ cho tài khoản dịch vụ với root worker.
+- Web user không có sudo; backend Tailscale chỉ bind 127.0.0.1:18749, LAN HTTPS (khi đã bật) chỉ bind đúng IP nội bộ và nhận peer trong subnet. Cả hai bảo vệ bởi mật khẩu riêng (PBKDF2-SHA256), giới hạn đăng nhập, phiên 30 phút, cookie Secure/HttpOnly/SameSite và kiểm tra Origin cho POST. Web giao tiếp qua Unix socket chỉ cho tài khoản dịch vụ với root worker.
 - Worker chỉ chấp nhận check/apply/rollback của các thành phần cố định, không nhận lệnh/URL/đường dẫn tùy ý từ trình duyệt. GitHub HTTPS xác thực chứng chỉ TLS; private repo dùng deploy key và SSH host key Ed25519 của GitHub đã ghim. Kho Git mirror của root tách khỏi checkout thường; gói được xuất theo đúng commit, từ chối đường dẫn ngoài thư mục, symlink và file đặc biệt.
 - **Ranh giới tin cậy:** chủ repo GitHub/nhánh/danh mục là nhà phát hành có quyền cung cấp mã cài mới chạy root. Khuyến nghị bật 2FA và bảo vệ nhánh/giới hạn người được push. Pin commit đảm bảo đúng phiên bản được xác nhận, không thay thế chữ ký phát hành độc lập.
 - Tự khóa worker nếu mất điện/khởi động lại giữa tác vụ hoặc không xác minh được rollback. Không tự chạy lại tác vụ. Các bản sao của center ở `/var/lib/nvt-update-center/backups` (root-only); bao gồm tệp ứng dụng và một số cấu hình bridge có bí mật, không gửi nguyên thư mục. BMS installer tự sao lưu SQLite/config riêng; rollback mã không đảo ngược migration DB, vì vậy chỉ nên sử dụng bản tương thích.
@@ -93,4 +123,4 @@ python3 -m unittest -v test_center
 node --check app.js  # nếu có Node
 ```
 
-Kiểm thử giả lập: danh mục, chống traversal/symlink, commit/phiên hết hạn, khóa cập nhật đồng thời, khóa khi gián đoạn, guard thay đổi ngoài Update Center, đăng nhập, cookie, CSRF, API whitelist. Chưa kiểm chứng trực tiếp TX3, Tailscale Serve hoặc quyền deploy key thật. Thử kiểm tra từng thành phần trên TX3 trước khi bấm cập nhật.
+Kiểm thử tự động: HTTPS thực tế với CA riêng và TLS, IP/subnet, phân tách phiên, kiểm tra Host/Origin, từ chối chứng chỉ sai, danh mục, chống traversal/symlink, commit/phiên hết hạn, khóa cập nhật đồng thời, khóa khi gián đoạn, guard thay đổi ngoài Update Center, đăng nhập, cookie, CSRF, API whitelist. Chưa kiểm chứng trực tiếp TX3, Tailscale Serve hoặc quyền deploy key thật. Thử kiểm tra từng thành phần trên TX3 trước khi bấm cập nhật.
