@@ -2,10 +2,10 @@
   "schema": 1,
   "releases": {
     "home": {
-      "version": "38",
-      "commit": "b820a0ffd6c64946611ec13b4fe008a52c0e1708",
-      "installer": "dashboard38.py",
-      "notes": "Cho phép tài khoản có quyền chỉnh Dashboard riêng qua LAN và Cloudflare Personal. Menu → Chỉnh bố cục trang này hoặc Chỉnh tab. Giữ khóa kiosk. Đăng nhập lại từ xa sau cập nhật.",
+      "version": "39",
+      "commit": "8115b385b26973b3a33223ef407ea169eb5a520f",
+      "installer": "dashboard39.py",
+      "notes": "Màn hình gia đình iPad / Android. Admin bật quyền sửa riêng, tùy chọn PIN 6 số. Giữ ⋯ 3 giây để chỉnh bố cục và tab ngay trên tablet.",
       "worker": "nvt_worker.js"
     },
     "remote": {
