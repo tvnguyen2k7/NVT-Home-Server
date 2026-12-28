@@ -2,10 +2,10 @@
   "schema": 1,
   "releases": {
     "home": {
-      "version": "39",
-      "commit": "8115b385b26973b3a33223ef407ea169eb5a520f",
-      "installer": "dashboard39.py",
-      "notes": "Màn hình gia đình iPad / Android. Admin bật quyền sửa riêng, tùy chọn PIN 6 số. Giữ ⋯ 3 giây để chỉnh bố cục và tab ngay trên tablet.",
+      "version": "40",
+      "commit": "36e87a81852906a1d242ace9422ee6c188dbdc19",
+      "installer": "dashboard40.py",
+      "notes": "Nâng trực tiếp từ V36 kể cả khi thiếu phần kéo thả V34. Gồm chỉnh sửa màn hình gia đình, PIN và quyền sửa cá nhân.",
       "worker": "nvt_worker.js"
     },
     "remote": {
