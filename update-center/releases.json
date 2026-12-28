@@ -2,10 +2,10 @@
   "schema": 1,
   "releases": {
     "home": {
-      "version": "45",
-      "commit": "69be15bc95929eb0a8e3e8cb02358a7ca0dd79d7",
-      "installer": "dashboard45.py",
-      "notes": "Cửa cuốn và cổng dùng nút tròn, biểu tượng mất kết nối, nút thu gọn bảng đèn nhỏ hơn. Giữ bố cục hiện có.",
+      "version": "46",
+      "commit": "c2c9a3edaf6536126fab4d656f8d4277b8c34d66",
+      "installer": "dashboard46.py",
+      "notes": "MQ Solar mặc định, sơ đồ nhà 3D liquid glass, SOC từ BMS, chỉnh vị trí/kích thước/màu từng thành phần trên iPad và Admin. Lưu theo hồ sơ, giữ quyền và bố cục.",
       "worker": "nvt_worker.js"
     },
     "remote": {
