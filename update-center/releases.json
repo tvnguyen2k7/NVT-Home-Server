@@ -2,10 +2,10 @@
   "schema": 1,
   "releases": {
     "home": {
-      "version": "42",
-      "commit": "96df3703b600271022d2f762a659c4bd3ce4efca",
-      "installer": "dashboard42.py",
-      "notes": "Thêm từng kênh trong + Widget → Công tắc riêng. Lưu hoặc hủy quay về menu trước, giữ phiên chỉnh sửa gia đình.",
+      "version": "43",
+      "commit": "5c16d967c93f5aa26cc686d8a0722e7710b56ad6",
+      "installer": "dashboard43.py",
+      "notes": "Chỉnh bố cục → Danh sách ô. Xóa widget cũ kể cả ô cuối cùng, ẩn hoặc hiện từng thiết bị trong nhóm, hỗ trợ Hoàn tác.",
       "worker": "nvt_worker.js"
     },
     "remote": {
