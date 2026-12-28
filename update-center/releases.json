@@ -2,10 +2,10 @@
   "schema": 1,
   "releases": {
     "home": {
-      "version": "43",
-      "commit": "5c16d967c93f5aa26cc686d8a0722e7710b56ad6",
-      "installer": "dashboard43.py",
-      "notes": "Chỉnh bố cục → Danh sách ô. Xóa widget cũ kể cả ô cuối cùng, ẩn hoặc hiện từng thiết bị trong nhóm, hỗ trợ Hoàn tác.",
+      "version": "44",
+      "commit": "2535b6f3543d6173899da3e0d608a61be59afbc8",
+      "installer": "dashboard44.py",
+      "notes": "Bảng công tắc đèn tự co giãn, 3 nút tròn trên một hàng ở ô 10×7. Màu nền theo trạng thái, bỏ dòng Online và nhà cung cấp.",
       "worker": "nvt_worker.js"
     },
     "remote": {
