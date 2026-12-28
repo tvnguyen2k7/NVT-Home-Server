@@ -2,10 +2,10 @@
   "schema": 1,
   "releases": {
     "home": {
-      "version": "41",
-      "commit": "8997674b1e276b49b519a5f6753fa0754fa1bc09",
-      "installer": "dashboard41.py",
-      "notes": "iPad mini: thanh tab sát đáy, dùng hết chiều cao Home. Giữ ⋯ 3 giây để chọn giữ kích thước Safari trên màn hình gia đình.",
+      "version": "42",
+      "commit": "96df3703b600271022d2f762a659c4bd3ce4efca",
+      "installer": "dashboard42.py",
+      "notes": "Thêm từng kênh trong + Widget → Công tắc riêng. Lưu hoặc hủy quay về menu trước, giữ phiên chỉnh sửa gia đình.",
       "worker": "nvt_worker.js"
     },
     "remote": {
