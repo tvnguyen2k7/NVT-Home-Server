@@ -8,8 +8,8 @@ export default {
     const ip = req.headers.get('CF-Connecting-IP');
     if (url.protocol !== 'https:' || !ip || ip.length > 64) return deny(403);
     if (!env.ADMIN_VPC || !/^[a-f0-9]{64}$/.test(env.ADMIN_EDGE_KEY || '')) return deny(503);
-    const routes = req.method === 'GET' ? ['/', '/admin','/dashboard','/me','/profile','/admin-layout-sources30','/lan/state','/lan/solar','/api/bms','/api/health','/api/history','/mq-day.png','/mq-night.png'] :
-      req.method === 'POST' ? ['/login','/logout','/admin','/profile','/admin-layout-copy30'] : [];
+    const routes = req.method === 'GET' ? ['/', '/admin','/recovery','/dashboard','/me','/profile','/admin-layout-sources30','/lan/state','/lan/solar','/api/bms','/api/health','/api/history','/mq-day.png','/mq-night.png'] :
+      req.method === 'POST' ? ['/login','/logout','/admin','/recovery','/profile','/admin-layout-copy30'] : [];
     if (!routes.includes(url.pathname) || url.search.length>128) return deny(404);
     if (url.search) {
       const params=url.searchParams, keys=[...params.keys()];

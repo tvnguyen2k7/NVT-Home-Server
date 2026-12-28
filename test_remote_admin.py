@@ -37,6 +37,14 @@ class RemoteAdmin(unittest.IsolatedAsyncioTestCase):
                 if data.get('password')!='local-admin':
                     return 401,{'Content-Type':'application/json'},b'{}'
                 return 200,{'Content-Type':'application/json','Set-Cookie':'__Host-nvt22='+('t'*43)+'; Secure; HttpOnly'},b'{"ok":true}'
+            if req.path=='/recovery':
+                if data.get('password')!='local-admin':
+                    return 401,{},b'{}'
+                if data['action']=='status':
+                    return 200,{},json.dumps({'tools':[{'id':'tailscaled','state':'active','auto':True}],
+                        'ops4':{'cloud31':{'ts':'Running','secret':'DO_NOT_RENDER'}},
+                        'ticket':'DO_NOT_RENDER','ip':'DO_NOT_RENDER'}).encode()
+                return 200,{},b'{"queued":true}'
             return 200,{'Content-Type':'application/json'},b'{"ok":true}'
         self.dash_called=[]
         self.profile={'rev':0,'layout':{'title':'Admin'},'settings':{'title':'Admin'},'idle':0}
@@ -124,6 +132,41 @@ class RemoteAdmin(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.client.post('/admin',headers=h,json=data)).status,401)
         self.assertEqual((await self.login(otp=otp)).status,401)
         self.assertEqual(Sessions(self.cfg,self.state).last,self.sessions.last)
+    async def test_independent_recovery_requires_both_admin_auth_layers(self):
+        r=await self.client.get('/recovery',headers=self.headers,allow_redirects=False)
+        self.assertEqual(r.status,303)
+        self.assertEqual((await self.client.post('/recovery',headers=self.headers,data={'op':'restart','password':'local-admin'})).status,401)
+        r=await self.login()
+        h={**self.headers,'Cookie':COOKIE+'='+r.cookies[COOKIE].value}
+        r=await self.client.get('/recovery',headers=h)
+        self.assertEqual(r.status,200)
+        self.assertIn('Phục hồi Tailscale',await r.text())
+        self.assertEqual(self.called,[])
+        for form,status in [({'op':'status','password':'wrong-password'},401),
+                            ({'op':'stop','password':'local-admin'},400),
+                            ({'op':'restart','password':'local-admin','id':'nvt-link'},400)]:
+            self.assertEqual((await self.client.post('/recovery',headers=h,data=form)).status,status)
+        r=await self.client.post('/recovery',headers=h,data={'op':'status','password':'local-admin'})
+        self.assertEqual(r.status,200)
+        body=await r.text()
+        self.assertIn('Đã kết nối',body)
+        self.assertNotIn('DO_NOT_RENDER',body)
+        self.assertNotIn('local-admin',body)
+        self.assertNotIn('Set-Cookie',r.headers)
+        for op in ('start','restart','auto'):
+            r=await self.client.post('/recovery',headers=h,data={'op':op,'password':'local-admin'})
+            self.assertEqual(r.status,200)
+            self.assertIn('Chưa xác nhận kết nối thành công',await r.text())
+            self.assertEqual(self.called[-1],('POST',{'action':'tool','id':'tailscaled','op':op,'password':'local-admin'}))
+        before=len(self.called)
+        self.assertEqual((await self.client.post('/recovery',headers={**h,'X-NVT-Admin-Origin':'https://evil.test'},data={'op':'restart','password':'local-admin'})).status,403)
+        self.assertEqual((await self.client.get('/recovery?op=restart',headers=h)).status,404)
+        self.assertEqual(len(self.called),before)
+        self.assertEqual((await self.client.post('/admin',headers=h,json={'action':'tool','id':'nvt-link','op':'stop','password':'local-admin'})).status,403)
+        self.assertEqual((await self.client.post('/admin',headers=h,json={'action':'restart','name':'cloudflared','password':'local-admin'})).status,403)
+        await self.client.post('/logout',headers=h,allow_redirects=False)
+        self.assertEqual((await self.client.post('/recovery',headers=h,data={'op':'restart','password':'local-admin'})).status,401)
+
     async def test_admin_dashboard_ticket_edit_and_revocation(self):
         r=await self.login()
         token=r.cookies[COOKIE].value
@@ -146,6 +189,7 @@ class RemoteAdmin(unittest.IsolatedAsyncioTestCase):
         self.assertIn('id="remoteDesign33"',body)
         self.assertIn('id="remoteTabs33"',body)
         self.assertIn('id="remoteSettings33"',body)
+        self.assertIn('id="remoteView33"',body)
         self.assertIn('Về Admin',body)
         self.assertNotIn('t'*43,body)
         r=await self.client.get('/dashboard?view=phone',headers=h)
@@ -255,7 +299,7 @@ class RemoteAdmin(unittest.IsolatedAsyncioTestCase):
 
 class DashboardNavigation(unittest.TestCase):
     def test_remote_editor_buttons_and_existing_script(self):
-        model={'name':'@admin','uid':'0'*32,'edit':True,'scope':'all','camera':True,'wall':True}
+        model={'name':'@admin','uid':'0'*32,'edit':True,'scope':'all','camera':True,'wall':True,'view':'desktop'}
         raw=('<html><style></style><header><button id="admin3">Menu</button></header>'
              '<script nonce="existing">var person22='+json.dumps(model)+';'
              'var work21=null,editing=false,pop=false;'
@@ -278,7 +322,8 @@ class DashboardNavigation(unittest.TestCase):
         script=re.search(r'<script nonce="existing">(.*?)</script>',out,re.S).group(1)
         harness=r'''
 const assert=require('node:assert/strict');
-const calls=[],alerts=[],buttons={remoteDesign33:{},remoteTabs33:{},remoteSettings33:{}};
+const calls=[],alerts=[],buttons={remoteDesign33:{},remoteTabs33:{},remoteSettings33:{},remoteView33:{}};
+const visits=[],location={assign:x=>visits.push(x)};
 let mount;
 const document={readyState:'loading',getElementById:id=>buttons[id],addEventListener:(event,fn)=>{assert.equal(event,'DOMContentLoaded');mount=fn}};
 const alert=s=>alerts.push(s);
@@ -289,6 +334,10 @@ assert.deepEqual(calls,['layout','tabs','settings']);
 work21=[];buttons.remoteDesign33.onclick();assert.equal(calls.length,3);
 work21=null;person22.edit=false;buttons.remoteTabs33.onclick();assert.equal(calls.length,3);
 assert.equal(alerts.length,2);
+person22.edit=true;buttons.remoteView33.value='phone';buttons.remoteView33.onchange();
+assert.deepEqual(visits,['/dashboard?view=phone&ui=3']);
+work21=[];buttons.remoteView33.value='wall';buttons.remoteView33.onchange();
+assert.equal(visits.length,1);assert.equal(buttons.remoteView33.value,'desktop');
 '''
         subprocess.run(['node','-e',harness],check=True,capture_output=True,text=True)
     def test_configured_dashboard_only_not_lan_ticket(self):

@@ -26,6 +26,7 @@ ROOT = Path('/opt/nvt')
 STATE = Path('/var/lib/nvt-remote-admin')
 CLOUD_CONFIG = Path('/etc/nvt-cloud/access')
 PORT = 18748
+RELEASE = '2026.12.29.1'
 COOKIE = '__Host-nvtadmin'
 HTTP_CLIENT = web.AppKey('client', ClientSession)
 DASH_IMAGES = {'/mq-day.png','/mq-night.png'}
@@ -188,8 +189,16 @@ def permitted(data):
         return False
     if data['action'] in {'cloud31','ops4','check','update','studio','adminHome29','adminOther30'}:
         return False
-    if data['action']=='tool' and data.get('id') in {'tailscaled','tailscale'}:
-        return data.get('op') in {'start','restart','auto'}
+    if data['action']=='tool':
+        name=data.get('id')
+        if not isinstance(name,str):return False
+        name=name.lower().removesuffix('.service')
+        if name in {'tailscaled','tailscale'}:return data.get('op') in {'start','restart','auto'}
+        if name in {'cloudflared','nvt-link','nvt-cloud','nvt-remote-admin','nvt-update-worker','nvt-update-web'}:return False
+    if data['action']=='restart':
+        name=data.get('name')
+        if not isinstance(name,str):return False
+        if name.lower().removesuffix('.service') in {'cloudflared','nvt-link','nvt-cloud','nvt-remote-admin','nvt-update-worker','nvt-update-web','tailscaled','tailscale'}:return False
     return True
 
 def dashboard_host_for(admin_host, candidate):
@@ -204,7 +213,7 @@ def cloud_dashboard_host(admin_host):
 
 def remote_admin_html(body, cfg):
     # Inject into the existing nonce-bearing Admin script, without altering LAN Admin.
-    bar = b'<aside><p>Remote Admin: Cloudflare Tunnel chung. Link LAN/camera chi dung trong mang nha.</p>'
+    bar = '<aside><p><a href="/recovery">Phục hồi Tailscale</a></p><p>Remote Admin: Cloudflare Tunnel chung. Link LAN/camera chi dung trong mang nha.</p>'.encode('utf-8')
     if cfg.get('dashboard_host'):
         host = dashboard_host_for(cfg['host'],cfg['dashboard_host'])
         url = ('https://'+host+'/').encode('ascii')
@@ -233,6 +242,53 @@ btn('Hủy',function(){overlay.remove()});admin.focus();return;
         raise ValueError('Unsupported Admin HTML')
     return body.replace(b'</html>',bar+b'</html>',1)
 
+RECOVERY_STYLE = '''body{background:#091622;color:#eff8ff;font:16px system-ui;margin:0;padding:20px}
+main{max-width:460px;margin:auto;background:#142c40;border-radius:18px;padding:22px}
+a{color:#78e7d2}label,input,button{display:block;width:100%;box-sizing:border-box}
+input,button{font:inherit;padding:12px;margin:10px 0;border:1px solid #527084;border-radius:8px}
+input{background:#091c2b;color:white}button{background:#78e7d2;color:#062330;font-weight:bold}
+p{line-height:1.5}.note{color:#fbcaa1}nav{display:flex;justify-content:space-between;gap:12px}'''
+RECOVERY_OPS = {'status','start','restart','auto'}
+RECOVERY_STATES = {'active':'Đang chạy','inactive':'Đã dừng','failed':'Lỗi',
+                   'activating':'Đang khởi động','deactivating':'Đang dừng',
+                   'missing':'Chưa cài','unknown':'Chưa rõ'}
+TAIL_BACKEND = {'Running':'Đã kết nối','Stopped':'Đã dừng','NeedsLogin':'Cần đăng nhập Tailscale',
+                'NeedsMachineAuth':'Cần phê duyệt thiết bị','Starting':'Đang khởi động',
+                'NoState':'Chưa có trạng thái','InUseOtherUser':'Đang dùng tài khoản khác'}
+
+def recovery_status(body):
+    # Report only the known status values; never return passwords, tickets,
+    # IP addresses, peer lists or the rest of the Admin status response.
+    obj=json.loads(body)
+    if not isinstance(obj,dict):raise ValueError('Invalid status')
+    tools=obj.get('tools',[])
+    row=next((x for x in tools if isinstance(x,dict) and x.get('id')=='tailscaled'),{}) if isinstance(tools,list) else {}
+    ops=obj.get('ops4')
+    cloud=ops.get('cloud31') if isinstance(ops,dict) else None
+    backend=cloud.get('ts') if isinstance(cloud,dict) else None
+    state=RECOVERY_STATES.get(row.get('state'),'Chưa xác định')
+    link=TAIL_BACKEND.get(backend,'Chưa xác định')
+    auto='Có' if row.get('auto') is True else 'Không' if row.get('auto') is False else 'Chưa rõ'
+    return 'Dịch vụ: '+state+' · Tailscale: '+link+' · Tự khởi động: '+auto
+
+def recovery_page(message='',status=200):
+    from html import escape
+    body='''<!doctype html><html lang="vi"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>Phục hồi Tailscale</title>
+<style>'''+RECOVERY_STYLE+'''</style><main><nav><a href="/admin">Về Admin</a><a href="/dashboard">Dashboard</a></nav>
+<h1>Phục hồi Tailscale</h1><p>Đường Cloudflare độc lập với Tailscale. Chỉ dùng các hành động có sẵn của Admin TX3.</p>
+<p class="note" role="status">'''+escape(message)+'''</p>
+<form action="/recovery" method="post"><label>Mật khẩu Admin TX3
+<input name="password" type="password" autocomplete="current-password" minlength="8" maxlength="128" required></label>
+<button name="op" value="status">Kiểm tra trạng thái</button>
+<button name="op" value="start">Khởi động Tailscale</button>
+<button name="op" value="restart">Khởi động lại Tailscale</button>
+<button name="op" value="auto">Bật tự khởi động</button></form>
+<p>Không tắt Tailscale, Tunnel hoặc khởi động lại TX3 ở đây. Nếu Tailscale cần đăng nhập lại, hãy xử lý trên LAN.</p>
+<small>Remote Admin '''+RELEASE+'''</small></main></html>'''
+    return web.Response(text=body,status=status,content_type='text/html',headers={**HEAD,
+        'Content-Security-Policy':"default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"})
+
 def valid_dash_query(path, query):
     if len(query)!=len(set(query)):
         return False
@@ -257,6 +313,9 @@ REMOTE_EDIT_HEADER = (
     '<button type="button" id="remoteDesign33" title="Di chuyển, thay đổi kích thước và thêm widget">Chỉnh bố cục</button>'
     '<button type="button" id="remoteTabs33">Quản lý tab</button>'
     '<button type="button" id="remoteSettings33">Giao diện</button>'
+    '<select id="remoteView33" aria-label="Bố cục theo màn hình"><option value="phone">Điện thoại</option>'
+    '<option value="tablet">Máy tính bảng</option><option value="desktop">Máy tính</option>'
+    '<option value="wall">Màn hình gia đình</option></select>'
 )
 REMOTE_EDIT_JS = r'''
 ; (function(){
@@ -274,6 +333,18 @@ REMOTE_EDIT_JS = r'''
   bind('remoteDesign33',function(){if(typeof start21!=='function')throw Error('Không tìm thấy start21');start21()});
   bind('remoteTabs33',function(){if(typeof editor20!=='function')throw Error('Không tìm thấy editor20');editor20()});
   bind('remoteSettings33',function(){if(typeof settings!=='function')throw Error('Không tìm thấy settings');settings()});
+  var view=document.getElementById('remoteView33');
+  if(view){
+   view.value=person22.view;
+   view.onchange=function(){
+    if((typeof dirty22!=='undefined'&&dirty22)||(typeof saving22!=='undefined'&&saving22)||
+       (typeof work21!=='undefined'&&work21)||(typeof editing!=='undefined'&&editing)||(typeof pop!=='undefined'&&pop)){
+      view.value=person22.view;return alert('Hãy lưu hoặc đóng chỉnh sửa trước khi đổi màn hình.');
+    }
+    if(['phone','tablet','desktop','wall'].indexOf(view.value)>=0)
+      location.assign('/dashboard?view='+view.value+'&ui=3');
+   };
+  }
  }
  if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',mountRemoteEditor33);
  else setTimeout(mountRemoteEditor33,0);
@@ -298,7 +369,7 @@ def remote_dashboard_html(body):
     text=text.replace("location.replace('/?view","location.replace('/dashboard?view").replace("location.assign('/?view","location.assign('/dashboard?view")
     text=text.replace("location.href='/'","location.href='/dashboard'").replace('setInterval(externalState6,2000)','setInterval(externalState6,12000)').replace('bmsNext=bmsLast+(ok?850:2500)','bmsNext=bmsLast+(ok?3500:8000)')
     text=text.replace('</style>','#navAdmin3,#ezNav,#ezWall,#camera5,#cam{display:none!important}'
-                      '#remoteDesign33,#remoteTabs33,#remoteSettings33{display:inline-flex!important;align-items:center;flex-shrink:0;white-space:nowrap;'
+                      '#remoteDesign33,#remoteTabs33,#remoteSettings33,#remoteView33{display:inline-flex!important;align-items:center;flex-shrink:0;white-space:nowrap;'
                       'font-size:12px;min-height:36px}#remoteDesign33{background:#78e7d2;color:#082436}'
                       '</style>',1)
     # Add direct entry points using the existing editor. Embed the JS in the
@@ -311,7 +382,7 @@ def remote_dashboard_html(body):
             raise ValueError('Unsupported Dashboard editor markup')
         text=text[:script_end]+REMOTE_EDIT_JS+text[script_end:]
         controls=REMOTE_EDIT_HEADER
-    text=text.replace('</header>',controls+'<a href="/admin" style="color:#78e7d2">Về Admin</a></header>',1)
+    text=text.replace('</header>',controls+'<a href="/admin" style="color:#78e7d2">Về Admin</a> <a href="/recovery" style="color:#78e7d2">Tailscale</a></header>',1)
     return text.encode('utf-8')
 
 
@@ -338,6 +409,39 @@ def bridge(cfg, sessions, upstream=None, dashboard_upstream=None):
                         dash_base+path,params=query,headers=headers,json=data,
                         ssl=pin,allow_redirects=False) as r:
             return r.status,dict(r.headers),await r.read()
+    async def recovery_request(req, token):
+        if req.method=='GET':
+            return recovery_page()
+        if req.content_type!='application/x-www-form-urlencoded':
+            return recovery_page('Yêu cầu không hợp lệ.',415)
+        if (req.content_length or 0)>2048:
+            return recovery_page('Yêu cầu quá lớn.',413)
+        try:
+            if len(await req.read())>2048:
+                return recovery_page('Yêu cầu quá lớn.',413)
+            form=await req.post()
+            if len(form)!=2 or set(form)!={'op','password'} or form['op'] not in RECOVERY_OPS:
+                return recovery_page('Thao tác không hợp lệ.',400)
+            if not valid_password(form['password']):
+                return recovery_page('Kiểm tra mật khẩu Admin TX3.',400)
+            op=form['op']
+            data={'action':'status','password':form['password']} if op=='status' else {
+                'action':'tool','id':'tailscaled','op':op,'password':form['password']}
+            status,_,body=await (upstream or forward)(req,data)
+            if not sessions.allowed(token):
+                return recovery_page('Phiên đã hết hạn. Đăng nhập lại.',401)
+            if status!=200:
+                return recovery_page('Kiểm tra mật khẩu Admin, trạng thái dịch vụ hoặc thử lại sau.',
+                                     status if status in (400,401,403,409,429,503) else 502)
+            if op=='status':
+                return recovery_page(recovery_status(body))
+            if json.loads(body).get('queued') is not True:
+                return recovery_page('Admin chưa xác nhận đã nhận yêu cầu.',502)
+            return recovery_page('Đã gửi yêu cầu. Chờ dịch vụ xử lý, sau đó kiểm tra lại trạng thái. Chưa xác nhận kết nối thành công.')
+        except (ValueError,TypeError,AttributeError,RecursionError):
+            return recovery_page('Không đọc được phản hồi Admin.',502)
+        except Exception:
+            return recovery_page('Không kết nối được đến Admin TX3.',502)
     async def dash_request(req, token):
         ticket=sessions.dashboard.get(token)
         if not ticket:
@@ -401,7 +505,7 @@ def bridge(cfg, sessions, upstream=None, dashboard_upstream=None):
         if not hmac.compare_digest(h.get('X-NVT-Admin-Edge','').encode(),cfg['edge'].encode()) or h.get('X-NVT-Admin-Site')!=cfg['host']:
             return web.Response(status=403,headers=HEAD)
         post = req.method=='POST'
-        routes = {'/login','/logout','/admin'}|DASH_WRITE if post else {'/','/admin'}|DASH_READ if req.method=='GET' else set()
+        routes = {'/login','/logout','/admin','/recovery'}|DASH_WRITE if post else {'/','/admin','/recovery'}|DASH_READ if req.method=='GET' else set()
         if req.path not in routes or (req.path in DASH_ROUTES and not valid_dash_query(req.path,req.query)) or (req.path not in DASH_ROUTES and req.query_string):
             return web.Response(status=404,headers=HEAD)
         origin = h.get('X-NVT-Admin-Origin','')
@@ -439,6 +543,8 @@ def bridge(cfg, sessions, upstream=None, dashboard_upstream=None):
             if post or (req.path in DASH_READ and req.path!='/dashboard'):
                 return web.json_response({'error':'Phiên Remote Admin hết hạn. Mở lại / để đăng nhập.'},status=401,headers=HEAD)
             return redirect('/')
+        if req.path=='/recovery':
+            return await recovery_request(req,token)
         if req.path in DASH_ROUTES:
             return await dash_request(req,token)
         data = None

@@ -88,6 +88,25 @@ và [workers.dev](https://developers.cloudflare.com/workers/configuration/routin
 - Kiểm tra Dashboard hiện tại trên LAN, iPad và Worker cũ vẫn hoạt động.
   Chỉ khi các bài kiểm tra 4G thành công mới coi như đã triển khai.
 
+## 2026.12.29.1 — Cập nhật qua NVT Update Center
+
+Sau khi cấu hình Worker Cloudflare trong NVT Update Center 1.0.5 trở lên,
+chọn Kiểm tra NVT Remote Admin và Cập nhật TX3 + Worker. Không cần SSH
+hoặc dán mã Worker thủ công nếu Update Center đã được cấu hình đúng.
+Xem trạng thái và thử đăng nhập Remote Admin sau cập nhật; rollback TX3 + Worker
+qua Update Center nếu cần.
+
+Đường /recovery độc lập với Dashboard và Tailscale, yêu cầu phiên Remote Admin
+(mật khẩu + OTP), sau đó mật khẩu Admin TX3 cho mỗi thao tác. Chỉ kiểm tra
+trạng thái, start, restart và bật tự khởi động tailscaled thông qua Admin hiện có.
+Kết quả queued chỉ xác nhận nhận yêu cầu; kiểm tra lại trạng thái để biết
+dịch vụ và BackendState Tailscale. Không tự đăng nhập lại tailnet, không mở
+Funnel, không tắt Tunnel, không khởi động lại máy. Không chuyển ticket/quyền
+LAN hoặc các thông tin riêng trong kết quả status tới trình duyệt.
+
+Dashboard có thêm lựa chọn trực tiếp loại màn hình; dữ liệu vẫn dùng chung
+hồ sơ @admin theo từng loại, không đổi màn hình khi đang chỉnh/lưu.
+
 ## Đã cài Personal: Dashboard Admin và lựa chọn tài khoản
 
 Nút Về Dashboard có hai lựa chọn như LAN:

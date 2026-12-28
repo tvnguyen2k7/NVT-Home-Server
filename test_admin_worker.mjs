@@ -81,3 +81,12 @@ test('MQ Solar versioned PNGs pass through, other queries stay blocked',async()=
   }
   assert.equal((await worker.fetch(new Request(url+'/api/bms?v=1.0.0',{headers:h}),env)).status,404);
 });
+
+test('recovery is a narrow route with no query and same-origin POST',async()=>{
+  const h={...edge,Cookie:'__Host-nvtadmin=abc'};
+  assert.equal((await worker.fetch(new Request(url+'/recovery',{headers:h}),env)).status,200);
+  assert.equal(calls.at(-1)[0],'http://nvt-admin.internal/recovery');
+  assert.equal((await worker.fetch(new Request(url+'/recovery',{method:'POST',headers:{...h,Origin:url,'Content-Type':'application/x-www-form-urlencoded'},body:'op=status&password=test'}),env)).status,200);
+  assert.equal((await worker.fetch(new Request(url+'/recovery?op=restart',{headers:h}),env)).status,404);
+  assert.equal((await worker.fetch(new Request(url+'/recovery',{method:'POST',headers:{...h,Origin:'https://evil.test'},body:'op=restart'}),env)).status,403);
+});
