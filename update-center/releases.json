@@ -2,10 +2,10 @@
   "schema": 1,
   "releases": {
     "home": {
-      "version": "36",
-      "commit": "d28e561e37ae0d83926f080b568db0fbc2610c67",
-      "installer": "dashboard36.py",
-      "notes": "Giao diện Dashboard, Solar, Admin tối ưu iPad; giữ nguyên bố cục và tài khoản.",
+      "version": "37",
+      "commit": "0158d55ff58acb211d7145f00a734b883ac5d27a",
+      "installer": "dashboard37.py",
+      "notes": "iPad mini 2 ngang: chia đều hai hàng thiết bị, tách tên và trạng thái, cân số nút theo nhóm, thêm chỗ cho cửa cuốn và cổng. Giữ bố cục đã lưu.",
       "worker": "nvt_worker.js"
     },
     "remote": {
