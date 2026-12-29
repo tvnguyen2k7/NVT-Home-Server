@@ -2,10 +2,10 @@
   "schema": 1,
   "releases": {
     "home": {
-      "version": "48",
-      "commit": "cc531eea415f524f8da5eb2df80bb463dd4c67b1",
-      "installer": "dashboard48.py",
-      "notes": "MQ Solar cho mọi tài khoản Dashboard UI3. Hình 3D có cột điện, PV, inverter, pin và tải. Mũi tên đổi chiều theo công suất lưới và pin, dừng khi 0 W hoặc mất dữ liệu. Giữ bố cục V47.",
+      "version": "49",
+      "commit": "030e3c2ac449ae740e1aee77ec2d24a3d155f022",
+      "installer": "dashboard49.py",
+      "notes": "MQ Solar V49 cho mọi tài khoản UI3. Nền cảnh phủ kín khung, ô mặc định trong suốt. Chỉnh độ dày đường, cỡ mũi tên và màu theo từng nhánh hoặc cả 4. Xem thử trong trình chỉnh sửa, chỉnh kích thước ô và cỡ chữ theo hồ sơ. Giữ vị trí đã lưu.",
       "worker": "nvt_worker.js"
     },
     "remote": {
