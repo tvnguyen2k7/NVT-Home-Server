@@ -1,6 +1,6 @@
 'use strict';
 var $=function(id){return document.getElementById(id);}, authenticated=false, busy=false, polling=false, lastView='';
-$('connection').textContent=window.location.hostname.endsWith('.ts.net')?'Kết nối qua Tailscale':'Kết nối HTTPS LAN';
+$('connection').textContent=window.location.hostname.endsWith('.workers.dev')?'Cloudflare Access':window.location.hostname.endsWith('.ts.net')?'Kết nối qua Tailscale':'Kết nối HTTPS LAN';
 var labels={home:'NVT Home Server',bms:'NVT BMS Monitor',remote:'NVT Remote Admin',all:'Tất cả thành phần'}, ops={check:'Kiểm tra',apply:'Cập nhật',rollback:'Khôi phục'}, states={running:'Đang chạy',success:'Thành công',failed:'Có lỗi',interrupted:'Gián đoạn'}, serviceNames={active:'Hoạt động',inactive:'Không hoạt động','not-installed':'Chưa cài'};
 function el(tag,text,cls){var node=document.createElement(tag);if(text!==undefined)node.textContent=text;if(cls)node.className=cls;return node;}
 function put(parent,tag,text,cls){var node=el(tag,text,cls);parent.appendChild(node);return node;}
@@ -14,9 +14,9 @@ function action(op,k,c){if(busy)return;var payload={op:op,target:k};if(op==='app
 function button(p,name,cls,disabled,cb){var b=put(p,'button',name,cls);b.type='button';b.disabled=disabled;b.addEventListener('click',cb);return b;}
 function rowTag(row){if(!row.installed)return ['Chưa cài','warn'];var values=Object.keys(row.services).map(function(k){return row.services[k];});return values.length&&values.every(function(x){return x==='active';})?['Đang chạy','good']:['Cần kiểm tra','bad'];}
 function drawAccess(access){
-var p=$('accesslinks');clear(p);$('accesspanel').hidden=!access||(!access.lan&&!access.tailscale);if(!access)return;
+var p=$('accesslinks');clear(p);$('accesspanel').hidden=!access||(!access.lan&&!access.tailscale&&!access.cloudflare);if(!access)return;
 function link(label,url,current){if(!url)return;var r=put(p,'div',undefined,'serviceitem'),left=put(r,'div');put(left,'p',label);var a=put(left,'a',url,'muted accessurl');a.href=url;a.rel='noopener';if(current)tag(r,'Đang dùng','good');}
-link('Trong mạng LAN',access.lan,access.channel==='lan');link('Từ xa qua Tailscale',access.tailscale,access.channel==='tailscale');
+link('Trong mạng LAN',access.lan,access.channel==='lan');link('Từ xa qua Cloudflare',access.cloudflare,access.channel==='cloudflare');link('Từ xa qua Tailscale',access.tailscale,access.channel==='tailscale');
 if(access.lan&&access.channel==='tailscale'){var cert=put(p,'a','Tải chứng chỉ LAN','button secondary');cert.href='/lan-ca.crt';cert.download='NVT-Update-LAN-CA.crt';put(p,'p','Cài chứng chỉ CA công khai trên điện thoại một lần, sau đó truy cập LAN.','muted');}
 }
 function drawCloud(card,t){

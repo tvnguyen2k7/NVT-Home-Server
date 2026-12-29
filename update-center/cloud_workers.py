@@ -12,6 +12,7 @@ import time
 from urllib.parse import urlsplit
 
 WORKERS = {
+    'hub': ('hub_worker.mjs','hub',{'HUB':'vpc_service'}),
     'home': ('nvt_worker.js', 'dashboard', {'NVT':'vpc_service'}),
     'bms': ('bms_app_worker.js', 'bms', {'APP':'vpc_service','EDGE':'secret_text'}),
     'remote': ('nvt_admin_worker.mjs', 'admin', {'ADMIN_VPC':'vpc_service','ADMIN_EDGE_KEY':'secret_text'}),
@@ -47,6 +48,7 @@ def config_from_hub(account,token,urls):
     need(isinstance(token,str) and TOKEN.fullmatch(token),'API token Cloudflare không hợp lệ')
     targets={}
     for key,(_,name,_) in WORKERS.items():
+        if key=='hub':continue
         if urls.get(name):targets[key]=worker_host(urls[name])
     need(targets,'NVT Hub chưa có URL Cloudflare')
     need(len(set(targets.values()))==len(targets),'Không được ghép hai thành phần vào cùng một Worker')

@@ -35,7 +35,7 @@ from pathlib import Path
 _CF_SPEC = importlib.util.spec_from_file_location('nvt_cloud_workers', Path(__file__).resolve().with_name('cloud_workers.py'))
 cf = importlib.util.module_from_spec(_CF_SPEC)
 _CF_SPEC.loader.exec_module(cf)
-VERSION = '1.0.5'
+VERSION = '1.0.6'
 PASSWORD_MIN = 8
 PASSWORD_MAX = 128
 BASE = Path('/opt/nvt-update-center')
@@ -814,7 +814,7 @@ class WebHandler(BaseHTTPRequestHandler):
         if not self.server.sessions.valid(self.token(),self.server.host):return self.reply(401,{'error':'Cần đăng nhập'})
         try:
             data=rpc({'op':'status'})
-            data.update(access={'lan':lan_url(self.server.auth.get('lan')), 'tailscale':('https://'+self.server.auth['host']+'/') if self.server.auth.get('host') else None,'channel':getattr(self.server,'channel','tailscale')})
+            data.update(access={'cloudflare':edge_url(self.server.auth),'lan':lan_url(self.server.auth.get('lan')), 'tailscale':('https://'+self.server.auth['host']+'/') if self.server.auth.get('host') else None,'channel':getattr(self.server,'channel','tailscale')})
             if self.path=='/api/history':return self.reply(200,{'version':VERSION,'history':data['history']},extra={'Content-Disposition':'attachment; filename="nvt-update-history.json"'})
             return self.reply(200,data)
         except (OSError,Error,ValueError):return self.reply(503,{'error':'Worker chưa sẵn sàng; thử lại'})
@@ -872,6 +872,7 @@ def hub_catalog(auth):
     dns=host.split(':')[0] if host else None
     hub=auth.get('hub') or {};cloud=hub.get('cloud') or {}
     tail_ip=hub.get('tail_ip')
+    bms_url=cloud.get('bms','').rstrip('/')
     def opt(label,url):
         return {'label':label,'url':url} if url else None
     def row(key,local,remote):
@@ -882,10 +883,10 @@ def hub_catalog(auth):
         row('admin',[opt('Mở Admin',f'https://{ip}:8445/admin' if ip else None)],
             [opt('Remote Admin · Cloudflare',cloud.get('admin')),opt('Admin · Tailscale',f'https://{dns}:9443/admin' if dns else None)]),
         row('bms',[opt('Mở BMS Monitor',f'http://{ip}:8765/' if ip else None)],
-            [opt('BMS Monitor · Tailscale',f'http://{tail_ip}:8765/' if tail_ip else None),
-             opt('BMS Web · Cloudflare',cloud['bms'].rstrip('/')+'/web/' if cloud.get('bms') else None)]),
+            [opt('BMS Web · Cloudflare',bms_url.removesuffix('/web')+'/web/' if bms_url else None),
+             opt('BMS Monitor · Tailscale',f'http://{tail_ip}:8765/' if tail_ip else None)]),
         row('update',[opt('Mở Update Center',lan_url(lan))],
-            [opt('Tailscale','https://'+host+'/' if host else None)])
+            [opt('Cloudflare',edge_url(auth)),opt('Tailscale','https://'+host+'/' if host else None)])
     ]}
 
 def lan_url(lan):
@@ -941,10 +942,125 @@ def lan_loop(auth,sessions):
             # LAN may not yet have its reserved address after boot. Keep remote working.
             print('LAN HTTPS chưa sẵn sàng: '+str(e)[:160],flush=True);time.sleep(15)
 
+EDGE_PORT=18750
+
+def edge_url(auth):
+    return 'https://'+auth['edge']['host']+'/' if auth.get('edge') else None
+
+def edge_settings(host,team,aud,email):
+    host=host.strip().lower()
+    team=team.strip().lower().removeprefix('https://').rstrip('/').removesuffix('.cloudflareaccess.com')
+    email=email.strip().lower()
+    ensure(cf.HOST.fullmatch(host),'Cần hostname Worker riêng dạng ten.team.workers.dev')
+    ensure(re.fullmatch(r'[a-z0-9][a-z0-9-]{0,62}',team),'Tên team không hợp lệ')
+    ensure(re.fullmatch(r'[a-f0-9]{64}',aud),'Cần AUD 64 ký tự của ứng dụng Access riêng cho Hub')
+    ensure(re.fullmatch(r'[^@\s]+@[^@\s]+',email),'Email không hợp lệ')
+    return dict(host=host,issuer='https://'+team+'.cloudflareaccess.com',aud=aud,email=email)
+
+class EdgeAccess:
+    def __init__(self,cfg):
+        import jwt
+        from cryptography.hazmat.primitives.asymmetric import rsa
+        self.cfg=cfg
+        self.keys=jwt.PyJWKClient(cfg['issuer']+'/cdn-cgi/access/certs',timeout=6)
+    def allowed(self,headers):
+        import jwt
+        if headers.get_all('X-NVT-Site')!=[self.cfg['host']]:return False
+        tokens=headers.get_all('X-NVT-Access') or []
+        if len(tokens)!=1 or not 1<=len(tokens[0])<=8192:return False
+        try:
+            token=tokens[0]
+            key=self.keys.get_signing_key_from_jwt(token).key
+            claims=jwt.decode(token,key,algorithms=['RS256'],issuer=self.cfg['issuer'],audience=self.cfg['aud'],
+                              options={'require':['exp','iat','iss','aud','email','sub']})
+            return claims.get('type')=='app' and claims['email'].lower()==self.cfg['email']
+        except Exception:return False
+
+class EdgeHandler(WebHandler):
+    def validate_host(self):
+        return self.server.access.allowed(self.headers)
+
+def edge_server(auth,sessions):
+    access=EdgeAccess(auth['edge'])
+    server=ThreadingHTTPServer(('127.0.0.1',EDGE_PORT),EdgeHandler)
+    server.channel='cloudflare';server.host=auth['edge']['host'];server.auth=auth
+    server.sessions=sessions;server.access=access
+    return server
+
+def edge_challenge(host,issuer):
+    c=http.client.HTTPSConnection(host,timeout=10)
+    try:
+        c.request('GET','/hub/',headers={'Accept':'text/html'})
+        response=c.getresponse()
+        loc=urlsplit(response.getheader('Location',''))
+        ensure(response.status in (302,303,307,308) and loc.scheme=='https' and loc.hostname==urlsplit(issuer).hostname
+               and loc.path.startswith('/cdn-cgi/access/login'),'Chưa thấy Access chuyển tới đúng team. Kiểm tra Access trước khi bật.')
+    finally:c.close()
+
+def edge_configure(disable=False):
+    auth=read(safe_file(CONF/'web.json'));old=dict(auth)
+    info=pwd.getpwnam(USER)
+    if disable:auth.pop('edge',None)
+    else:
+        cfg=edge_settings(input('Hostname Worker Hub (không kèm https://): '),input('Zero Trust team: '),
+                          input('AUD ứng dụng Access Hub: ').strip(),input('Email chủ TX3: '))
+        urls=cloud_urls()
+        ensure(all(urlsplit(v).hostname!=cfg['host'] for v in urls.values()),'Phải dùng Worker riêng cho Hub')
+        try:EdgeAccess(cfg)
+        except ImportError:raise Error('Cần cài python3-jwt và python3-cryptography') from None
+        edge_challenge(cfg['host'],cfg['issuer'])
+        auth['edge']=cfg
+    state=read(DATA/'state.json') if (DATA/'state.json').exists() else {}
+    ensure(not state.get('job') or state['job']['state']!='running','Chờ tác vụ hiện tại hoàn tất')
+    try:
+        write_auth(auth,info);ctl('restart','nvt-update-web.service')
+        if not disable:
+            for _ in range(12):
+                try:
+                    status,obj=http_json(EDGE_PORT,'/api/status')
+                    if status==403 and obj.get('error')=='Host không hợp lệ':break
+                except (OSError,ValueError,http.client.HTTPException):pass
+                time.sleep(1)
+            else:raise Error('Không xác nhận được cổng Hub riêng')
+    except Exception:
+        write_auth(old,info);ctl('restart','nvt-update-web.service');raise
+    if disable:print('Đã tắt truy cập Hub qua Cloudflare trên TX3.');return
+    print('TX3 đã bật kiểm tra Access. Cần Worker HUB và kiểm tra đăng nhập thực tế.')
+    print(edge_url(auth)+'hub/')
+
+def edge_publish():
+    auth=read(safe_file(CONF/'web.json'));cfg=auth.get('edge')
+    ensure(cfg,'Chạy hub-configure trước')
+    edge_challenge(cfg['host'],cfg['issuer'])
+    current=cloud_config()
+    ensure(current,'Chưa có token Workers. Chạy cloud-configure hoặc dùng bản Worker thủ công.')
+    ensure(all(h.split('.')[0]!=cfg['host'].split('.')[0] for h in current['targets'].values()),'Worker trùng thành phần khác')
+    ensure(all(h.split('.',1)[1]==cfg['host'].split('.',1)[1] for h in current['targets'].values()),'Worker phải cùng tài khoản workers.dev')
+    client=cf.Cloud(dict(current,targets={'hub':cfg['host']}),'hub')
+    raw=safe_file(BASE/'hub_worker.mjs').read_bytes()
+    plan=client.plan(raw)
+    if not plan['needs']:print('Worker Hub đã đúng mã');return
+    print('Worker riêng:',cfg['host'],'· thay mã hiện tại bằng NVT Hub',VERSION)
+    ensure(input('Xác nhận đúng Worker mới dành riêng cho Hub, gõ HUB: ')=='HUB','Đã hủy')
+    vid=client.prepare(plan,raw,{'version':VERSION,'commit':digest(raw)})
+    old=plan['before']
+    save(DATA/'hub-worker-previous.json',dict(before=old,new_version=vid,desired=plan['desired']))
+    try:
+        client.deploy(old,vid,plan['desired'],old['config'])
+        edge_challenge(cfg['host'],cfg['issuer'])
+    except Exception:
+        client.recover(old,True,vid,plan['desired']);raise
+    print('Đã triển khai Worker. Kiểm tra đăng nhập từ 4G:',edge_url(auth)+'hub/')
+
 def serve_web():
     ensure(os.geteuid()!=0,'Không chạy web bằng root')
     auth=read(CONF/'web.json');sessions=Sessions()
     with ThreadingHTTPServer(('127.0.0.1',PORT),WebHandler) as server:
+        if auth.get('edge'):
+            try:
+                edge=edge_server(auth,sessions)
+                threading.Thread(target=edge.serve_forever,daemon=True).start()
+            except Exception:print('Cloudflare Hub chưa sẵn sàng, giữ LAN/Tailscale',flush=True)
         server.sessions=sessions;server.auth=auth;server.host=auth.get('host');server.channel='tailscale'
         if auth.get('lan'):threading.Thread(target=lan_loop,args=(auth,sessions),daemon=True).start()
         server.serve_forever()
@@ -1137,7 +1253,7 @@ def pre_install(args):
 
 def setup(args):
     host,lan=pre_install(args); src=Path(__file__).resolve().parent
-    files=['center.py','cloud_workers.py','index.html','style.css','app.js']+[asset[0] for asset in HUB_ASSETS.values()]
+    files=['center.py','cloud_workers.py','hub_worker.mjs','index.html','style.css','app.js']+[asset[0] for asset in HUB_ASSETS.values()]
     for n in files:ensure((src/n).is_file(),'Thiếu '+n)
     compile((src/'center.py').read_bytes(),'center.py','exec')
     state=read(DATA/'state.json') if (DATA/'state.json').exists() else {}
@@ -1241,7 +1357,7 @@ def cloud_status():
         print(TARGETS[key]['name']+': Worker đang chạy · mã '+snap['sha256'][:12])
 
 def main():
-    p=argparse.ArgumentParser(description=__doc__);p.add_argument('action',choices=['check','install','worker','web','status','password','import-bms-key','clear-interrupted','cloud-configure','cloud-status']);p.add_argument('--import-bms-key',action='store_true');p.add_argument('--bms-repo',help='Kho BMS private dạng owner/repo (lưu riêng trên TX3)'); g=p.add_mutually_exclusive_group();g.add_argument('--enable-lan',action='store_true');g.add_argument('--disable-lan',action='store_true');p.add_argument('--lan-ip');p.add_argument('--lan-port',type=int)
+    p=argparse.ArgumentParser(description=__doc__);p.add_argument('action',choices=['check','install','worker','web','status','password','import-bms-key','clear-interrupted','cloud-configure','cloud-status','hub-configure','hub-disable','hub-publish']);p.add_argument('--import-bms-key',action='store_true');p.add_argument('--bms-repo',help='Kho BMS private dạng owner/repo (lưu riêng trên TX3)'); g=p.add_mutually_exclusive_group();g.add_argument('--enable-lan',action='store_true');g.add_argument('--disable-lan',action='store_true');p.add_argument('--lan-ip');p.add_argument('--lan-port',type=int)
     for key in HUB_CLOUD_KEYS:p.add_argument('--hub-cloud-'+key,help='URL HTTPS riêng của '+key+' (off để xóa, chỉ lưu ở TX3)')
     a=p.parse_args()
     if a.action=='worker':return serve_worker()
@@ -1249,6 +1365,9 @@ def main():
     ensure(os.geteuid()==0,'Chạy với sudo')
     if a.action=='check':pre_install(a);return
     if a.action=='install':setup(a);return
+    if a.action=='hub-configure':edge_configure();return
+    if a.action=='hub-disable':edge_configure(True);return
+    if a.action=='hub-publish':edge_publish();return
     if a.action=='cloud-configure':configure_cloud();return
     if a.action=='cloud-status':cloud_status();return
     if a.action=='status':
@@ -1275,4 +1394,4 @@ def main():
 
 if __name__=='__main__':
     try:main()
-    except (Error,cf.CloudError,OSError,ValueError,sp.SubprocessError) as e:sys.exit(str(e))
+    except (Error,cf.CloudError,OSError,ValueError,http.client.HTTPException,sp.SubprocessError) as e:sys.exit(str(e))

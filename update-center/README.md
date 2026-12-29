@@ -1,6 +1,24 @@
-# NVT Update Center 1.0.5 — TX3
+# NVT Update Center 1.0.6 — TX3
 
-Trung tâm cập nhật độc lập cho TX3 Armbian/Debian, điều khiển từ trình duyệt điện thoại qua **HTTPS LAN hoặc Tailscale Serve HTTPS**. Cài một lần, sau đó không cần PowerShell hoặc máy tính cho các bản phát hành được đăng ký trong danh mục. Không thay đổi Dashboard, Remote Admin, Cloudflare, ESP32 hoặc BMS khi chỉ cài Update Center.
+Trung tâm cập nhật độc lập cho TX3 Armbian/Debian, điều khiển từ trình duyệt điện thoại qua **HTTPS LAN, Tailscale Serve hoặc Cloudflare Access**. Cài một lần, sau đó không cần PowerShell hoặc máy tính cho các bản phát hành được đăng ký trong danh mục. Không thay đổi Dashboard, Remote Admin, Cloudflare, ESP32 hoặc BMS khi chỉ cài Update Center.
+
+## Truy cập Hub và Update Center qua Cloudflare (1.0.6)
+
+Dành cho TX3 đã cài Hub. Chạy khi không có tác vụ đang xử lý.
+
+    cd ~/NVT-Home-Server && git pull --ff-only && sudo python3 -I update-center/center.py install
+
+1. Trong Cloudflare Workers & Pages tạo Worker Hello World riêng, ví dụ nvt-hub, cùng tài khoản với Dashboard. Dùng hostname workers.dev chính thức và bật Cloudflare Access cho toàn bộ hostname. Tắt URL preview không cần thiết. Tạo chính sách Allow chỉ email chủ nhà với OTP, bỏ chính sách rộng hơn hoặc Bypass. Sao chép AUD của ứng dụng riêng, dùng đúng tên team Zero Trust. Cửa sổ ẩn danh phải được chuyển đến trang đăng nhập Access. Chưa gắn dịch vụ nào vào Worker khác.
+2. Workers VPC → Services tạo dịch vụ HTTP tên nvt-hub-tx3 qua Tunnel TX3 hiện hữu, đích 127.0.0.1 cổng 18750. Worker Hub → Bindings → VPC Service → biến HUB → chọn dịch vụ này. Không tạo public hostname cho Tunnel, không dùng 18749, không mở port router. Worker mới chỉ cần binding HUB.
+3. Trên TX3 (cần gói Debian python3-jwt và python3-cryptography, thường có sẵn khi dùng Dashboard Cloudflare) chạy lần lượt
+
+    sudo python3 -I /opt/nvt-update-center/center.py hub-configure
+    sudo python3 -I /opt/nvt-update-center/center.py hub-publish
+
+Lệnh đầu hỏi hostname Worker, tên team, AUD rồi email. Lệnh thứ hai dùng token Workers của cloud-configure, cần có quyền chỉnh sửa Worker mới. Xác nhận đúng hostname bằng HUB. Lệnh chỉ thay mã Worker riêng đã có binding, có kiểm tra redirect Access trước và sau deploy. Nếu chưa có token, có thể triển khai nội dung hub_worker.mjs trong Edit code của riêng Worker Hub sau khi bật Access và gắn HUB. Không dán token vào Worker hay chat. Để đồng bộ Worker Hub cho các bản mới, chạy lại hub-publish từ bản Update Center đã cài. Ba Worker ứng dụng khác vẫn đi kèm release riêng.
+
+4. Dùng 4G, tắt Tailscale, mở https://TEN-WORKER.TEN-TAI-KHOAN.workers.dev/hub/ trong cửa sổ riêng tư. Xác thực Access, mở Update Center, đăng nhập rồi Mở NVT Hub. Thử Kiểm tra tất cả và mở từng trang. Kiểm tra chuyển hướng Access chưa chứng minh đường truyền VPC hoặc quyền đăng nhập. Tại Hub LAN, đăng nhập Update Center và bấm Đồng bộ liên kết để cập nhật danh sách đã lưu. Cloudflare không lưu danh sách ngoại tuyến. Quyền cập nhật/khôi phục sau hai lớp đăng nhập tương đương LAN. Không dùng trên máy dùng chung. Đăng xuất NVT và Access khi xong.
+5. Tắt riêng cổng Cloudflare trên TX3 bằng sudo python3 -I /opt/nvt-update-center/center.py hub-disable. Gỡ binding HUB nếu ngừng sử dụng. Khi cần phục hồi Worker, dùng Deployments trên Cloudflare. LAN và Tailscale vẫn độc lập.
 
 Bản 1.0.5 ghép Worker Cloudflare vào release TX3 tương ứng, xác minh Git commit, mã và binding; chỉ triển khai khi quản trị viên nhấn Cập nhật. Hỗ trợ đồng bộ riêng Worker nếu TX3 đã đúng bản.
 
@@ -27,7 +45,7 @@ sudo python3 -I update-center/center.py install --import-bms-key --bms-repo OWNE
 
 Lệnh cuối tạo mật khẩu riêng 8–128 ký tự, đăng ký kho BMS riêng (thay OWNER/PRIVATE_BMS_REPO bằng tên kho thực tế, lưu chỉ trên TX3), sao chép deploy key BMS đã có tại `~nvt/.ssh/nvt_bms_deploy` vào thư mục riêng của root (không in key) nếu file tồn tại với quyền đúng, kiểm tra GitHub và cài hai systemd service tự khởi động. Không cài gói apt, không ghi đè repo Home/BMS đang chạy, không thay đổi các service cũ. Cần systemd, Python 3.9+, Git, OpenSSH và ít nhất 512 MiB dung lượng trống. Để dùng Tailscale từ xa cần kết nối Tailscale; HTTPS LAN cần openssl và ip. Nếu GitHub BMS lỗi, Home/Remote vẫn dùng được; chạy lại `sudo python3 -I /opt/nvt-update-center/center.py import-bms-key --bms-repo OWNER/PRIVATE_BMS_REPO` sau khi xác minh deploy key read-only trên GitHub.
 
-**Chỉ tiếp tục khi thấy `NVT UPDATE CENTER 1.0.5 OK`.**
+**Chỉ tiếp tục khi thấy `NVT UPDATE CENTER 1.0.6 OK`.**
 
 ```bash
 sudo tailscale serve status
@@ -87,7 +105,7 @@ Thay 3 URL ví dụ bằng URL Cloudflare thực tế của hệ thống; bỏ t
 
 1. Đăng nhập Update Center qua HTTPS LAN đã tin cậy. Bấm **Mở NVT Hub · Tất cả trang TX3**. Trang ở đường dẫn `/hub/`.
 2. Đợi thông báo **Sẵn sàng mở trang khi đổi mạng**. Chrome → menu ba chấm → **Thêm vào màn hình chính** hoặc **Cài đặt ứng dụng**. Nếu trình duyệt không hỗ trợ Service Worker hoặc bộ nhớ lưu trữ, trang báo chưa sẵn sàng.
-3. Mở biểu tượng NVT Hub, chọn **Trong nhà · LAN** hoặc **Ngoài nhà**. Dashboard và Admin có liên kết Cloudflare / Tailscale tùy cấu hình, BMS Monitor dùng LAN / Tailscale, BMS Web Cloudflare mở đường dẫn /web/; bridge vẫn phục vụ app BMS; Update Center từ xa cần Tailscale. Các dịch vụ tự yêu cầu đăng nhập của riêng chúng.
+3. Mở biểu tượng NVT Hub, chọn **Trong nhà · LAN** hoặc **Ngoài nhà**. Dashboard và Admin có liên kết Cloudflare / Tailscale tùy cấu hình, BMS Monitor dùng LAN / Tailscale, BMS Web Cloudflare mở đường dẫn /web/; bridge vẫn phục vụ app BMS; Update Center từ xa dùng Cloudflare nếu đã bật, hoặc Tailscale. Các dịch vụ tự yêu cầu đăng nhập của riêng chúng.
 4. Khi đổi liên kết: cập nhật cấu hình riêng từ SSH, mở Update Center, đăng nhập, mở Hub và nhấn **Đồng bộ liên kết**. Xóa danh sách lưu trên điện thoại nếu không còn dùng.
 
 Service Worker chỉ lưu bộ khởi chạy tĩnh và chỉ trong scope `/hub/`; không chặn trang Update Center hay API, không lưu cookie, mật khẩu, token, trạng thái thiết bị hoặc lịch sử. Danh sách URL không chứa bí mật được tải từ `/api/hub` yêu cầu phiên đăng nhập, lưu localStorage của riêng origin; cập nhật không xóa danh sách mạng đã lưu. Không đưa địa chỉ riêng lên GitHub, không công khai Hub qua Cloudflare. Chỉ Hub mở ngoại tuyến; các dịch vụ đích vẫn cần mạng thích hợp. Nếu xóa dữ liệu Chrome hoặc hệ điều hành thu hồi bộ nhớ đệm, mở Hub qua mạng LAN lại để đồng bộ. Khi sửa bộ khởi chạy, tăng tên cache trong cả hub.js và hub-sw.js để nhận phiên bản mới.

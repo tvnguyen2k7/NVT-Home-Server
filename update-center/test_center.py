@@ -216,7 +216,7 @@ class HubTests(unittest.TestCase):
         self.assertEqual(rows['admin']['lan'][0]['url'],'https://192.168.100.25:8445/admin')
         self.assertEqual(rows['admin']['remote'][1]['url'],'https://tx3.example.ts.net:9443/admin')
         self.assertEqual(rows['bms']['lan'][0]['url'],'http://192.168.100.25:8765/')
-        self.assertEqual(rows['bms']['remote'][0]['url'],'http://100.64.1.10:8765/')
+        self.assertEqual(rows['bms']['remote'][1]['url'],'http://100.64.1.10:8765/')
         self.assertEqual(rows['update']['lan'][0]['url'],'https://192.168.100.25:9445/')
         self.assertEqual(rows['update']['remote'][0]['url'],'https://tx3.example.ts.net:9444/')
         self.assertNotIn('must-not-leak',json.dumps(catalog));self.assertNotIn('also-private',json.dumps(catalog))
