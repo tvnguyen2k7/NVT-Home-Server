@@ -35,7 +35,7 @@ from pathlib import Path
 _CF_SPEC = importlib.util.spec_from_file_location('nvt_cloud_workers', Path(__file__).resolve().with_name('cloud_workers.py'))
 cf = importlib.util.module_from_spec(_CF_SPEC)
 _CF_SPEC.loader.exec_module(cf)
-VERSION = '1.0.7'
+VERSION = '1.0.8'
 PASSWORD_MIN = 8
 PASSWORD_MAX = 128
 BASE = Path('/opt/nvt-update-center')
@@ -1012,8 +1012,8 @@ def direct_settings(host,auth):
     host=host.strip().lower()
     ensure(cf.HOST.fullmatch(host),'Cần hostname Worker Hub dạng ten.team.workers.dev')
     ensure(all(urlsplit(v).hostname!=host for v in cloud_urls().values()),'Phải dùng Worker riêng cho Hub')
-    pw=getpass.getpass('Tạo mật khẩu từ xa riêng cho Hub và Update Center (12–128 ký tự): ')
-    ensure(12<=len(pw.strip())<=PASSWORD_MAX and len(pw)<=PASSWORD_MAX,'Cần 12–128 ký tự')
+    pw=getpass.getpass(f'Tạo mật khẩu từ xa riêng cho Hub và Update Center ({PASSWORD_MIN}–{PASSWORD_MAX} ký tự): ')
+    ensure(PASSWORD_MIN<=len(pw.strip())<=PASSWORD_MAX and len(pw)<=PASSWORD_MAX,f'Cần {PASSWORD_MIN}–{PASSWORD_MAX} ký tự')
     ensure(not Sessions().login(pw,auth),'Không dùng lại mật khẩu LAN')
     ensure(pw==getpass.getpass('Nhập lại mật khẩu từ xa: '),'Hai mật khẩu không trùng nhau')
     salt=secrets.token_bytes(16)

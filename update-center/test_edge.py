@@ -64,9 +64,11 @@ class EdgeTests(unittest.TestCase):
         salt=b'x'*16
         auth=dict(salt=salt.hex(),hash=hashlib.pbkdf2_hmac('sha256',b'local-password',salt,310000).hex())
         host='hub.example.workers.dev'
+        with patch.object(c.getpass,'getpass',return_value='x'*7):
+            with self.assertRaises(c.Error):c.direct_settings(host,auth)
         with patch.object(c.getpass,'getpass',return_value='local-password'):
             with self.assertRaises(c.Error):c.direct_settings(host,auth)
-        with patch.object(c.getpass,'getpass',return_value='remote-password'):
+        with patch.object(c.getpass,'getpass',return_value='x'*8):
             auth['edge']=c.direct_settings(host,auth)
         lan=c.Sessions()
         with patch.object(c,'EDGE_PORT',0),c.edge_server(auth,lan) as srv:
@@ -84,12 +86,12 @@ class EdgeTests(unittest.TestCase):
                 self.assertEqual(req('/api/action',pw='x')[0],401)
                 self.assertEqual(req('/api/login',pw='local-password')[0],401)
                 self.assertFalse(lan.attempts)
-                code,cookie,_=req('/api/login',pw='remote-password')
+                code,cookie,_=req('/api/login',pw='x'*8)
                 self.assertEqual(code,200)
                 self.assertEqual(req('/api/hub',cookie=cookie.split(';')[0])[0],200)
                 self.assertFalse(lan.tokens)
                 self.assertNotIn('hash',json.dumps(c.hub_catalog(auth)))
                 for _ in range(5):self.assertEqual(req('/api/login',pw='wrong')[0],401)
-                self.assertNotEqual(req('/api/login',pw='remote-password')[0],200)
+                self.assertNotEqual(req('/api/login',pw='x'*8)[0],200)
                 self.assertTrue(lan.login('local-password',auth))
             finally:srv.shutdown()
