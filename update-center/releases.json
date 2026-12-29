@@ -2,10 +2,10 @@
   "schema": 1,
   "releases": {
     "home": {
-      "version": "47",
-      "commit": "25d3c15f3fdcb3ad327f1dff1d0a29f6ddb14394",
-      "installer": "dashboard47.py",
-      "notes": "MQ Solar thêm thanh SOC, thu gọn nút theo kích thước widget, tối ưu kéo và đổi kích thước trên iPad. Giữ bố cục, nguồn SOC và quyền chỉnh sửa của V46.",
+      "version": "48",
+      "commit": "cc531eea415f524f8da5eb2df80bb463dd4c67b1",
+      "installer": "dashboard48.py",
+      "notes": "MQ Solar cho mọi tài khoản Dashboard UI3. Hình 3D có cột điện, PV, inverter, pin và tải. Mũi tên đổi chiều theo công suất lưới và pin, dừng khi 0 W hoặc mất dữ liệu. Giữ bố cục V47.",
       "worker": "nvt_worker.js"
     },
     "remote": {
