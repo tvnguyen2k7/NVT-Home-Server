@@ -2,10 +2,10 @@
   "schema": 1,
   "releases": {
     "home": {
-      "version": "50",
-      "commit": "02d58223dc334a2576973d5ee2f5412b709f8b54",
-      "installer": "dashboard50.py",
-      "notes": "Dashboard V50. Chỉnh sơ đồ qua menu. Ô Chi tiết kéo, đổi kích thước và cỡ chữ. Góc phải chỉ hiện giờ. Tổng sạc và xả hôm nay ước tính từ lịch sử BMS theo giờ Việt Nam, hiện — khi không đủ dữ liệu hoặc thiếu quyền. Biểu tượng thời tiết SVG cho iPad.",
+      "version": "51",
+      "commit": "2a4e9c47675a4ad2f80e7da345bba60b35e6f3a7",
+      "installer": "dashboard51.py",
+      "notes": "Dashboard V51. Chỉnh thời gian hiện camera khi có chuông từ 5 đến 600 giây trong trình chỉnh sửa Admin và menu iPad. Lưu theo hồ sơ. Ẩn 3 nút nhập và xem bản cũ trên thanh công cụ, giữ quyền camera và dữ liệu.",
       "worker": "nvt_worker.js"
     },
     "remote": {
