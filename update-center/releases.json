@@ -2,10 +2,10 @@
   "schema": 1,
   "releases": {
     "home": {
-      "version": "46",
-      "commit": "c2c9a3edaf6536126fab4d656f8d4277b8c34d66",
-      "installer": "dashboard46.py",
-      "notes": "MQ Solar mặc định, sơ đồ nhà 3D liquid glass, SOC từ BMS, chỉnh vị trí/kích thước/màu từng thành phần trên iPad và Admin. Lưu theo hồ sơ, giữ quyền và bố cục.",
+      "version": "47",
+      "commit": "25d3c15f3fdcb3ad327f1dff1d0a29f6ddb14394",
+      "installer": "dashboard47.py",
+      "notes": "MQ Solar thêm thanh SOC, thu gọn nút theo kích thước widget, tối ưu kéo và đổi kích thước trên iPad. Giữ bố cục, nguồn SOC và quyền chỉnh sửa của V46.",
       "worker": "nvt_worker.js"
     },
     "remote": {
