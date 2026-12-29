@@ -9,10 +9,10 @@
       "worker": "nvt_worker.js"
     },
     "remote": {
-      "version": "2026.12.26",
-      "commit": "158c3f3006a485f08048c0b84309891380aadd15",
+      "version": "2026.12.29.1",
+      "commit": "1d341742cd80806ce0d3071c7042a7401a4fe317",
       "installer": "nvt_remote_admin.py",
-      "notes": "Cầu nối Remote Admin, giữ mật khẩu, OTP, Worker và Tunnel.",
+      "notes": "Phục hồi Tailscale riêng qua Cloudflare, kiểm tra trạng thái, start/restart/auto có xác thực Admin; chọn bố cục theo màn hình, giữ dữ liệu và quyền. Cập nhật kèm Worker.",
       "worker": "nvt_admin_worker.mjs"
     }
   }
