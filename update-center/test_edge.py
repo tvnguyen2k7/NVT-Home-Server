@@ -60,3 +60,36 @@ class EdgeTests(unittest.TestCase):
         self.assertIn('.ts.net:',rows[3]['remote'][1]['url'])
         self.assertTrue(rows[2]['remote'][0]['url'].endswith('.dev/web/'))
         self.assertNotIn(self.cfg['email'],json.dumps(rows))
+    def test_direct(self):
+        salt=b'x'*16
+        auth=dict(salt=salt.hex(),hash=hashlib.pbkdf2_hmac('sha256',b'local-password',salt,310000).hex())
+        host='hub.example.workers.dev'
+        with patch.object(c.getpass,'getpass',return_value='local-password'):
+            with self.assertRaises(c.Error):c.direct_settings(host,auth)
+        with patch.object(c.getpass,'getpass',return_value='remote-password'):
+            auth['edge']=c.direct_settings(host,auth)
+        lan=c.Sessions()
+        with patch.object(c,'EDGE_PORT',0),c.edge_server(auth,lan) as srv:
+            threading.Thread(target=srv.serve_forever,daemon=True).start()
+            def req(path,site=host,pw=None,cookie=None):
+                h={'X-NVT-Site':site,'Origin':'https://'+host,'Content-Type':'application/json','X-NVT-Request':'1'}
+                if cookie:h['Cookie']=cookie
+                with contextlib.closing(http.client.HTTPConnection('127.0.0.1',srv.server_port,timeout=3)) as conn:
+                    conn.request('POST' if pw else 'GET',path,json.dumps({'password':pw}) if pw else None,h)
+                    r=conn.getresponse();return r.status,r.getheader('Set-Cookie'),r.read()
+            try:
+                self.assertEqual(req('/api/hub','wrong')[0],403)
+                for path in ['/api/hub','/api/status','/api/history']:
+                    self.assertEqual(req(path)[0],401)
+                self.assertEqual(req('/api/action',pw='x')[0],401)
+                self.assertEqual(req('/api/login',pw='local-password')[0],401)
+                self.assertFalse(lan.attempts)
+                code,cookie,_=req('/api/login',pw='remote-password')
+                self.assertEqual(code,200)
+                self.assertEqual(req('/api/hub',cookie=cookie.split(';')[0])[0],200)
+                self.assertFalse(lan.tokens)
+                self.assertNotIn('hash',json.dumps(c.hub_catalog(auth)))
+                for _ in range(5):self.assertEqual(req('/api/login',pw='wrong')[0],401)
+                self.assertNotEqual(req('/api/login',pw='remote-password')[0],200)
+                self.assertTrue(lan.login('local-password',auth))
+            finally:srv.shutdown()

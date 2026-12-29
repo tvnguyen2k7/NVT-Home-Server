@@ -64,7 +64,7 @@ function paint() {
   $('forget').disabled=!catalog;
   if(viaCloud){
     $('forget').hidden=true;
-    $('offline-status').textContent='Cloudflare Access';
+    $('offline-status').textContent='HTTPS qua Cloudflare';
     $('offline-detail').textContent='Danh sách được tải trực tiếp từ TX3 sau khi đăng nhập.';
     $('setup-note').textContent='Đăng nhập Update Center rồi nhấn Mở NVT Hub.';
     $('offline-dot').classList.toggle('waiting',!catalog);
@@ -86,7 +86,7 @@ async function sync(show=false) {
     catalog=newer;saved=save(CACHE_KEY,JSON.stringify(catalog));
     if(viaCloud)feedback('');else if(show||!saved)feedback(saved?'Đã đồng bộ liên kết.':'Thiết bị không cho phép lưu liên kết. Chưa thể dùng ngoại tuyến.');
   } catch(_) {
-    if(viaCloud){catalog=null;feedback('Phiên Access hết hạn hoặc mất kết nối. Tải lại trang để kết nối.');return;}
+    if(viaCloud){catalog=null;feedback('Không kết nối được TX3. Tải lại trang để kết nối.');return;}
     if(show||!catalog)feedback(catalog?'Không kết nối được TX3; tiếp tục dùng danh sách đã lưu.':'Chưa kết nối được TX3. Hãy về mạng LAN hoặc bật Tailscale nếu mở qua địa chỉ Tailscale.');
   } finally {clearTimeout(timer);paint();}
 }
@@ -102,7 +102,7 @@ $('forget').addEventListener('click',()=>{
 if(!viaCloud && 'serviceWorker' in navigator) {
   navigator.serviceWorker.register('/hub/sw.js',{scope:'/hub/',updateViaCache:'none'}).then(()=>navigator.serviceWorker.ready).then(async reg=>{
     if(!reg.active)return;
-    const cache=await caches.open('nvt-hub-shell-v3');
+    const cache=await caches.open('nvt-hub-shell-v4');
     swReady=!!(await cache.match('/hub/')) && !!(await cache.match('/hub/app.js')) && !!(await cache.match('/hub/style.css'));
     paint();
   }).catch(()=>{paint();});

@@ -35,7 +35,7 @@ from pathlib import Path
 _CF_SPEC = importlib.util.spec_from_file_location('nvt_cloud_workers', Path(__file__).resolve().with_name('cloud_workers.py'))
 cf = importlib.util.module_from_spec(_CF_SPEC)
 _CF_SPEC.loader.exec_module(cf)
-VERSION = '1.0.6'
+VERSION = '1.0.7'
 PASSWORD_MIN = 8
 PASSWORD_MAX = 128
 BASE = Path('/opt/nvt-update-center')
@@ -824,7 +824,7 @@ class WebHandler(BaseHTTPRequestHandler):
             data=self.body();ensure(isinstance(data,dict),'Yêu cầu không hợp lệ')
             if self.path=='/api/login':
                 ensure(set(data)=={'password'},'Yêu cầu không hợp lệ')
-                token=self.server.sessions.login(data['password'],self.server.auth,self.server.host)
+                token=self.server.sessions.login(data['password'],getattr(self.server,'login_auth',self.server.auth),self.server.host)
                 if not token:return self.reply(401,{'error':'Mật khẩu không đúng'})
                 return self.reply(200,{'ok':True},extra={'Set-Cookie':COOKIE+'='+token+'; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=1800'})
             if not self.server.sessions.valid(self.token(),self.server.host):return self.reply(401,{'error':'Cần đăng nhập'})
@@ -981,10 +981,13 @@ class EdgeHandler(WebHandler):
         return self.server.access.allowed(self.headers)
 
 def edge_server(auth,sessions):
-    access=EdgeAccess(auth['edge'])
+    cfg=auth['edge']
+    direct=cfg.get('mode')=='direct'
+    access=DirectAccess(cfg) if direct else EdgeAccess(cfg)
     server=ThreadingHTTPServer(('127.0.0.1',EDGE_PORT),EdgeHandler)
     server.channel='cloudflare';server.host=auth['edge']['host'];server.auth=auth
-    server.sessions=sessions;server.access=access
+    server.sessions=Sessions() if direct else sessions;server.access=access
+    if direct:server.login_auth=cfg
     return server
 
 def edge_challenge(host,issuer):
@@ -997,10 +1000,38 @@ def edge_challenge(host,issuer):
                and loc.path.startswith('/cdn-cgi/access/login'),'Chưa thấy Access chuyển tới đúng team. Kiểm tra Access trước khi bật.')
     finally:c.close()
 
-def edge_configure(disable=False):
+class DirectAccess:
+    # Identifies the VPC site only. All private endpoints still require a session.
+    def __init__(self,cfg):
+        ensure(cf.HOST.fullmatch(cfg['host']) and cfg['hash'] and cfg['salt'] and 'issuer' not in cfg,'Cấu hình Hub không hợp lệ')
+        self.host=cfg['host']
+    def allowed(self,headers):
+        return headers.get_all('X-NVT-Site')==[self.host]
+
+def direct_settings(host,auth):
+    host=host.strip().lower()
+    ensure(cf.HOST.fullmatch(host),'Cần hostname Worker Hub dạng ten.team.workers.dev')
+    ensure(all(urlsplit(v).hostname!=host for v in cloud_urls().values()),'Phải dùng Worker riêng cho Hub')
+    pw=getpass.getpass('Tạo mật khẩu từ xa riêng cho Hub và Update Center (12–128 ký tự): ')
+    ensure(12<=len(pw.strip())<=PASSWORD_MAX and len(pw)<=PASSWORD_MAX,'Cần 12–128 ký tự')
+    ensure(not Sessions().login(pw,auth),'Không dùng lại mật khẩu LAN')
+    ensure(pw==getpass.getpass('Nhập lại mật khẩu từ xa: '),'Hai mật khẩu không trùng nhau')
+    salt=secrets.token_bytes(16)
+    return dict(mode='direct',host=host,salt=salt.hex(),hash=hashlib.pbkdf2_hmac('sha256',pw.encode(),salt,310000).hex())
+
+def direct_probe(host):
+    conn=http.client.HTTPSConnection(host,timeout=12)
+    try:
+        conn.request('GET','/api/hub')
+        r=conn.getresponse()
+        ensure(r.status==401 and 'Cần đăng nhập' in json.loads(r.read(4096)).get('error',''),'Không xác minh được trang đăng nhập NVT')
+    finally:conn.close()
+
+def edge_configure(disable=False,direct=None):
     auth=read(safe_file(CONF/'web.json'));old=dict(auth)
     info=pwd.getpwnam(USER)
     if disable:auth.pop('edge',None)
+    elif direct is not None:auth['edge']=direct_settings(direct,auth)
     else:
         cfg=edge_settings(input('Hostname Worker Hub (không kèm https://): '),input('Zero Trust team: '),
                           input('AUD ứng dụng Access Hub: ').strip(),input('Email chủ TX3: '))
@@ -1025,13 +1056,20 @@ def edge_configure(disable=False):
     except Exception:
         write_auth(old,info);ctl('restart','nvt-update-web.service');raise
     if disable:print('Đã tắt truy cập Hub qua Cloudflare trên TX3.');return
+    if direct is not None:
+        print(edge_url(auth)+'hub/')
+        try:direct_probe(auth['edge']['host'])
+        except Exception:print('Đã lưu trên TX3. Chưa xác minh được Worker, kiểm tra HUB và hub-publish.')
+        else:print('Worker đã kết nối TX3 và yêu cầu đăng nhập NVT.')
+        return
     print('TX3 đã bật kiểm tra Access. Cần Worker HUB và kiểm tra đăng nhập thực tế.')
     print(edge_url(auth)+'hub/')
 
 def edge_publish():
     auth=read(safe_file(CONF/'web.json'));cfg=auth.get('edge')
     ensure(cfg,'Chạy hub-configure trước')
-    edge_challenge(cfg['host'],cfg['issuer'])
+    direct=cfg.get('mode')=='direct'
+    if not direct:edge_challenge(cfg['host'],cfg['issuer'])
     current=cloud_config()
     ensure(current,'Chưa có token Workers. Chạy cloud-configure hoặc dùng bản Worker thủ công.')
     ensure(all(h.split('.')[0]!=cfg['host'].split('.')[0] for h in current['targets'].values()),'Worker trùng thành phần khác')
@@ -1047,7 +1085,8 @@ def edge_publish():
     save(DATA/'hub-worker-previous.json',dict(before=old,new_version=vid,desired=plan['desired']))
     try:
         client.deploy(old,vid,plan['desired'],old['config'])
-        edge_challenge(cfg['host'],cfg['issuer'])
+        if direct:direct_probe(cfg['host'])
+        else:edge_challenge(cfg['host'],cfg['issuer'])
     except Exception:
         client.recover(old,True,vid,plan['desired']);raise
     print('Đã triển khai Worker. Kiểm tra đăng nhập từ 4G:',edge_url(auth)+'hub/')
@@ -1357,14 +1396,16 @@ def cloud_status():
         print(TARGETS[key]['name']+': Worker đang chạy · mã '+snap['sha256'][:12])
 
 def main():
-    p=argparse.ArgumentParser(description=__doc__);p.add_argument('action',choices=['check','install','worker','web','status','password','import-bms-key','clear-interrupted','cloud-configure','cloud-status','hub-configure','hub-disable','hub-publish']);p.add_argument('--import-bms-key',action='store_true');p.add_argument('--bms-repo',help='Kho BMS private dạng owner/repo (lưu riêng trên TX3)'); g=p.add_mutually_exclusive_group();g.add_argument('--enable-lan',action='store_true');g.add_argument('--disable-lan',action='store_true');p.add_argument('--lan-ip');p.add_argument('--lan-port',type=int)
+    p=argparse.ArgumentParser(description=__doc__);p.add_argument('action',choices=['check','install','worker','web','status','password','import-bms-key','clear-interrupted','cloud-configure','cloud-status','hub-configure','hub-direct','hub-disable','hub-publish']);p.add_argument('--import-bms-key',action='store_true');p.add_argument('--bms-repo',help='Kho BMS private dạng owner/repo (lưu riêng trên TX3)'); g=p.add_mutually_exclusive_group();g.add_argument('--enable-lan',action='store_true');g.add_argument('--disable-lan',action='store_true');p.add_argument('--lan-ip');p.add_argument('--lan-port',type=int)
     for key in HUB_CLOUD_KEYS:p.add_argument('--hub-cloud-'+key,help='URL HTTPS riêng của '+key+' (off để xóa, chỉ lưu ở TX3)')
+    p.add_argument('--hub-host')
     a=p.parse_args()
     if a.action=='worker':return serve_worker()
     if a.action=='web':return serve_web()
     ensure(os.geteuid()==0,'Chạy với sudo')
     if a.action=='check':pre_install(a);return
     if a.action=='install':setup(a);return
+    if a.action=='hub-direct':edge_configure(direct=a.hub_host or input('Hostname Worker Hub: '));return
     if a.action=='hub-configure':edge_configure();return
     if a.action=='hub-disable':edge_configure(True);return
     if a.action=='hub-publish':edge_publish();return

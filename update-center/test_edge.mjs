@@ -9,7 +9,13 @@ const env={HUB:{async fetch(url,opts){
  return new Response('ok');
 }}};
 const run=async(path,options={headers})=>(await worker.fetch(new Request(root+path,options),env)).status;
-assert.equal(await run('/',{}),403);
+const direct={HUB:{async fetch(url,{headers:h}){
+ assert.equal(h.get('X-NVT-Site'),'hub.example.workers.dev');
+ assert.equal(h.get('X-NVT-Access'),null);
+ return new Response('login',{status:401});
+}}};
+assert.equal((await worker.fetch(new Request(root+'/api/hub',{headers:{'X-NVT-Site':'fake','X-NVT-Access':'fake'}}),direct)).status,401);
+assert.equal((await worker.fetch(new Request('http://hub.example.workers.dev/'),direct)).status,403);
 for(const path of ['/lan-ca.crt','/api/action','/hub/sw.js','/api/status?x=1','/admin'])assert.equal(await run(path),404);
 const post={method:'POST',body:'{}',headers:{...headers,Origin:root,'X-NVT-Request':'1','Content-Type':'application/json'}};
 assert.equal(await run('/api/login',{...post,headers:{...post.headers,Origin:'https://other.example.org'}}),403);

@@ -1,4 +1,4 @@
-// Bind HUB to the private VPC service on TX3. The origin verifies Access JWTs.
+// Bind HUB to the private VPC service on TX3. TX3 enforces the configured login mode.
 const GET = new Set(['/', '/app.js', '/style.css', '/api/status', '/api/history', '/api/hub',
   '/hub/', '/hub/app.js', '/hub/style.css', '/hub/manifest.webmanifest', '/hub/icon-192.png', '/hub/icon-512.png']);
 const POST = new Set(['/api/login','/api/logout','/api/action']);
@@ -6,13 +6,14 @@ const deny = status => new Response('NVT Hub '+status,{status,headers:{'Cache-Co
 export default {
   async fetch(req,env) {
     const u=new URL(req.url), post=req.method==='POST', jwt=req.headers.get('Cf-Access-Jwt-Assertion');
-    if(u.protocol!=='https:' || !jwt || jwt.length>8192)return deny(403);
+    if(u.protocol!=='https:' || (jwt && jwt.length>8192))return deny(403);
     if(!env.HUB)return deny(503);
     if(req.method==='GET' && u.pathname==='/hub' && !u.search)return Response.redirect(u.origin+'/hub/',302);
     if(u.search || !(post?POST:req.method==='GET'?GET:new Set()).has(u.pathname))return deny(404);
     const origin=req.headers.get('Origin');
     if((origin || post) && origin!==u.origin)return deny(403);
-    const h=new Headers({'X-NVT-Access':jwt,'X-NVT-Site':u.host});
+    const h=new Headers({'X-NVT-Site':u.host});
+    if(jwt)h.set('X-NVT-Access',jwt);
     const cookies=(req.headers.get('Cookie')||'').split(';').map(x=>x.trim()).filter(x=>x.startsWith('__Host-nvtupdate='));
     if(cookies.length>1)return deny(403);
     if(cookies.length)h.set('Cookie',cookies[0]);

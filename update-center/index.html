@@ -3,7 +3,7 @@
 <head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="theme-color" content="#091827"><title>NVT Update Center</title><link rel="stylesheet" href="/style.css"><script defer src="/app.js"></script></head>
 <body><main class="shell">
 <header><div class="brand"><span class="logo" aria-hidden="true">↻</span><div><h1>NVT Update Center</h1><p>TX3 · Quản lý cập nhật</p></div></div><button id="logout" class="small secondary" hidden>Đăng xuất</button></header>
-<section id="login" class="panel login"><div class="tag"><span class="dot"></span> <span id="connection">Kết nối HTTPS nội bộ</span></div><h2>Đăng nhập quản trị</h2><p class="muted">Nhập mật khẩu Update Center đã tạo khi cài đặt TX3 (từ 8 ký tự).</p><form id="loginform"><label for="password">Mật khẩu</label><input type="password" id="password" autocomplete="current-password" required minlength="8" maxlength="128"><button type="submit">Đăng nhập</button></form></section>
+<section id="login" class="panel login"><div class="tag"><span class="dot"></span> <span id="connection">Kết nối HTTPS nội bộ</span></div><h2>Đăng nhập quản trị</h2><p class="muted">Nhập mật khẩu Update Center. Nếu đã bật mật khẩu từ xa riêng, hãy dùng mật khẩu đó khi vào qua Cloudflare.</p><form id="loginform"><label for="password">Mật khẩu</label><input type="password" id="password" autocomplete="current-password" required minlength="8" maxlength="128"><button type="submit">Đăng nhập</button></form></section>
 <div id="message" class="message" role="status" hidden></div>
 <section id="dash" hidden>
 <a class="button secondary hubentry" href="/hub/">Mở NVT Hub · Tất cả trang TX3</a>
@@ -14,5 +14,5 @@
 <section class="panel"><h2>Dịch vụ liên quan</h2><p class="muted">Chỉ giám sát, không tự cập nhật hệ thống mạng.</p><div id="observe"></div></section>
 <section class="panel"><div class="row"><h2>Lịch sử cập nhật</h2><a class="small button secondary" href="/api/history" download="nvt-update-history.json">Xuất nhật ký</a></div><div id="history"></div></section>
 <section id="accesspanel" class="panel" hidden><h2>Truy cập Update Center</h2><div id="accesslinks"></div></section>
-<footer><span>NVT Update Center <span id="version">1.0.6</span></span><span>Không mở cổng công cộng</span></footer>
+<footer><span>NVT Update Center <span id="version">1.0.7</span></span><span>Không mở cổng công cộng</span></footer>
 </section></main></body></html>

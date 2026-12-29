@@ -1,8 +1,21 @@
-# NVT Update Center 1.0.6 — TX3
+# NVT Update Center 1.0.7 — TX3
 
-Trung tâm cập nhật độc lập cho TX3 Armbian/Debian, điều khiển từ trình duyệt điện thoại qua **HTTPS LAN, Tailscale Serve hoặc Cloudflare Access**. Cài một lần, sau đó không cần PowerShell hoặc máy tính cho các bản phát hành được đăng ký trong danh mục. Không thay đổi Dashboard, Remote Admin, Cloudflare, ESP32 hoặc BMS khi chỉ cài Update Center.
+Trung tâm cập nhật độc lập cho TX3 Armbian/Debian, điều khiển từ trình duyệt điện thoại qua **HTTPS LAN, Tailscale Serve hoặc Cloudflare Workers**. Cài một lần, sau đó không cần PowerShell hoặc máy tính cho các bản phát hành được đăng ký trong danh mục. Không thay đổi Dashboard, Remote Admin, Cloudflare, ESP32 hoặc BMS khi chỉ cài Update Center.
 
-## Truy cập Hub và Update Center qua Cloudflare (1.0.6)
+## Hub qua Cloudflare với mật khẩu riêng (1.0.7)
+
+Không cần Zero Trust, OTP hoặc Tailscale. Trang đăng nhập mở ra Internet. Người có mật khẩu từ xa có quyền quản trị cập nhật. Dùng mật khẩu ngẫu nhiên riêng, lưu trong trình quản lý mật khẩu. Phiên kéo dài 30 phút. Sau 5 lần sai trong 2 phút, đăng nhập từ xa tạm bị giới hạn cho mọi người, độc lập với LAN.
+
+1. Tạo Worker riêng trên workers.dev, tắt preview. Gắn duy nhất biến HUB kiểu VPC Service vào dịch vụ HTTP riêng trên Tunnel TX3, đích 127.0.0.1 cổng 18750. Không mở cổng router. Triển khai hub_worker.mjs trên Worker này.
+2. Khi không có tác vụ đang chạy, thực hiện trên TX3, thay tên miền mẫu bằng tên Worker thật.
+
+        cd ~/NVT-Home-Server && git pull --ff-only && sudo python3 -I update-center/center.py install
+        sudo python3 -I /opt/nvt-update-center/center.py hub-direct --hub-host nvt-hub.example.workers.dev
+
+3. Đặt và xác nhận mật khẩu riêng 12–128 ký tự. Chạy lại hub-direct để đổi mật khẩu từ xa. Lệnh lưu cấu hình cả khi Worker chưa sẵn sàng. Nếu đã cấu hình token Workers, có thể chạy hub-publish để triển khai mã thay cho chỉnh sửa thủ công.
+4. Thử qua 4G ở /hub/, mở Update Center để đăng nhập, sau đó mở NVT Hub. Chạy hub-disable trên TX3 để tắt từ xa. Cài lại giữ nguyên chế độ cũ. Cấu hình Access cũ vẫn kiểm tra chữ ký nếu chưa chuyển chế độ.
+
+## Tùy chọn cũ dành cho hệ thống có Cloudflare Access (1.0.6)
 
 Dành cho TX3 đã cài Hub. Chạy khi không có tác vụ đang xử lý.
 

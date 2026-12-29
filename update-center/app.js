@@ -1,6 +1,6 @@
 'use strict';
 var $=function(id){return document.getElementById(id);}, authenticated=false, busy=false, polling=false, lastView='';
-$('connection').textContent=window.location.hostname.endsWith('.workers.dev')?'Cloudflare Access':window.location.hostname.endsWith('.ts.net')?'Kết nối qua Tailscale':'Kết nối HTTPS LAN';
+$('connection').textContent=window.location.hostname.endsWith('.workers.dev')?'HTTPS qua Cloudflare':window.location.hostname.endsWith('.ts.net')?'Kết nối qua Tailscale':'Kết nối HTTPS LAN';
 var labels={home:'NVT Home Server',bms:'NVT BMS Monitor',remote:'NVT Remote Admin',all:'Tất cả thành phần'}, ops={check:'Kiểm tra',apply:'Cập nhật',rollback:'Khôi phục'}, states={running:'Đang chạy',success:'Thành công',failed:'Có lỗi',interrupted:'Gián đoạn'}, serviceNames={active:'Hoạt động',inactive:'Không hoạt động','not-installed':'Chưa cài'};
 function el(tag,text,cls){var node=document.createElement(tag);if(text!==undefined)node.textContent=text;if(cls)node.className=cls;return node;}
 function put(parent,tag,text,cls){var node=el(tag,text,cls);parent.appendChild(node);return node;}
