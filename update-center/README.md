@@ -1,4 +1,6 @@
-# NVT Update Center 1.0.8 — TX3
+# NVT Update Center 1.0.9 — TX3
+
+Từ 1.0.9: kết nối trực tiếp HTTPS LAN trên subnet đã cấu hình không cần mật khẩu; Cloudflare, Tailscale và backend loopback vẫn cần phiên đăng nhập. Thiết bị trong LAN được phép kiểm tra, cập nhật và khôi phục. Không mở cổng LAN ra Internet; vẫn giữ HTTPS và xác nhận thao tác. Nâng cấp chính Update Center qua SSH: `cd ~/NVT-Home-Server && git pull --ff-only && sudo python3 -I update-center/center.py install`.
 
 Trung tâm cập nhật độc lập cho TX3 Armbian/Debian, điều khiển từ trình duyệt điện thoại qua **HTTPS LAN, Tailscale Serve hoặc Cloudflare Workers**. Cài một lần, sau đó không cần PowerShell hoặc máy tính cho các bản phát hành được đăng ký trong danh mục. Không thay đổi Dashboard, Remote Admin, Cloudflare, ESP32 hoặc BMS khi chỉ cài Update Center.
 

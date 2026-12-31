@@ -331,4 +331,24 @@ class LanTLSTests(unittest.TestCase):
         with patch.object(c,'safe_file',side_effect=Path):
             self.assertFalse(c.cert_valid('192.168.100.25',self.path/c.LAN_CA,self.path/c.LAN_CERT,self.path/c.LAN_KEY))
 
+class PasswordlessLANPolicyTests(unittest.TestCase):
+    def test_direct_subnet_and_remote(self):
+        from email.message import Message
+        h=object.__new__(c.WebHandler);h.server=Mock()
+        h.server.channel='lan';h.server.host='192.168.115.225:9444';h.server.network=ipaddress.IPv4Network('192.168.115.0/24')
+        h.server.sessions.valid.return_value=False
+        h.client_address=('192.168.115.37',1234)
+        h.connection=Mock();h.connection.getsockname.return_value=('192.168.115.225',9444)
+        h.headers=Message();h.headers['Host']=h.server.host
+        self.assertTrue(h.authenticated())
+        h.headers['X-Forwarded-For']='192.168.115.37';self.assertFalse(h.authenticated());del h.headers['X-Forwarded-For']
+        h.client_address=('192.168.1.2',1234);self.assertFalse(h.authenticated())
+        h.client_address=('127.0.0.1',1234);self.assertFalse(h.authenticated())
+        h.client_address=('192.168.115.225',1234);self.assertFalse(h.authenticated())
+        h.client_address=('192.168.115.37',1234)
+        for channel in ('cloudflare','tailscale'):
+            h.server.channel=channel;self.assertFalse(h.authenticated())
+        h.server.channel='lan';h.headers.replace_header('Host','evil.example');self.assertFalse(h.authenticated())
+
 if __name__=='__main__':unittest.main()
+

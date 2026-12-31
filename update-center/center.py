@@ -35,7 +35,7 @@ from pathlib import Path
 _CF_SPEC = importlib.util.spec_from_file_location('nvt_cloud_workers', Path(__file__).resolve().with_name('cloud_workers.py'))
 cf = importlib.util.module_from_spec(_CF_SPEC)
 _CF_SPEC.loader.exec_module(cf)
-VERSION = '1.0.8'
+VERSION = '1.0.9'
 PASSWORD_MIN = 8
 PASSWORD_MAX = 128
 BASE = Path('/opt/nvt-update-center')
@@ -785,6 +785,19 @@ class WebHandler(BaseHTTPRequestHandler):
         # The HTTP loopback backend is only for Tailscale Serve, never the LAN.
         expected=self.server.host or ''
         return host in (expected,expected.split(':')[0],f'127.0.0.1:{PORT}',f'localhost:{PORT}') and bool(host)
+    def lan_access(self):
+        if getattr(self.server,'channel','tailscale')!='lan' or not self.validate_host():return False
+        try:
+            peer=ipaddress.IPv4Address(self.client_address[0])
+            local=ipaddress.IPv4Address(self.connection.getsockname()[0])
+            network=self.server.network
+            if not any(network.subnet_of(n) for n in RFC1918) or peer not in network or local not in network:return False
+            if peer in (network.network_address,network.broadcast_address,local):return False
+            if any(k.lower() in ('forwarded','via','x-real-ip','cf-connecting-ip') or k.lower().startswith('x-forwarded-') for k in self.headers):return False
+            return True
+        except (ValueError,AttributeError,OSError):return False
+    def authenticated(self):
+        return self.lan_access() or self.server.sessions.valid(self.token(),self.server.host)
     def body(self):
         ensure(self.headers.get('Transfer-Encoding') is None,'Không chấp nhận chunked request')
         ensure(self.headers.get('Content-Type','').split(';')[0]=='application/json','Yêu cầu JSON')
@@ -798,7 +811,7 @@ class WebHandler(BaseHTTPRequestHandler):
             name,kind=HUB_ASSETS[self.path]
             return self.reply(200,(BASE/name).read_bytes(),kind,{'Content-Security-Policy':HUB_CSP})
         if self.path=='/api/hub':
-            if not self.server.sessions.valid(self.token(),self.server.host):
+            if not self.authenticated():
                 return self.reply(401,{'error':'Cần đăng nhập Update Center để lấy danh sách liên kết'})
             return self.reply(200,hub_catalog(self.server.auth))
         if self.path=='/lan-ca.crt':
@@ -811,10 +824,10 @@ class WebHandler(BaseHTTPRequestHandler):
         if self.path in pages:
             p,kind=pages[self.path];return self.reply(200,(BASE/p).read_bytes(),kind)
         if self.path not in ('/api/status','/api/history'):return self.reply(404,{'error':'Không tìm thấy'})
-        if not self.server.sessions.valid(self.token(),self.server.host):return self.reply(401,{'error':'Cần đăng nhập'})
+        if not self.authenticated():return self.reply(401,{'error':'Cần đăng nhập'})
         try:
             data=rpc({'op':'status'})
-            data.update(access={'cloudflare':edge_url(self.server.auth),'lan':lan_url(self.server.auth.get('lan')), 'tailscale':('https://'+self.server.auth['host']+'/') if self.server.auth.get('host') else None,'channel':getattr(self.server,'channel','tailscale')})
+            data.update(access={'cloudflare':edge_url(self.server.auth),'lan':lan_url(self.server.auth.get('lan')), 'tailscale':('https://'+self.server.auth['host']+'/') if self.server.auth.get('host') else None,'channel':getattr(self.server,'channel','tailscale'),'passwordless':self.lan_access()})
             if self.path=='/api/history':return self.reply(200,{'version':VERSION,'history':data['history']},extra={'Content-Disposition':'attachment; filename="nvt-update-history.json"'})
             return self.reply(200,data)
         except (OSError,Error,ValueError):return self.reply(503,{'error':'Worker chưa sẵn sàng; thử lại'})
@@ -827,7 +840,7 @@ class WebHandler(BaseHTTPRequestHandler):
                 token=self.server.sessions.login(data['password'],getattr(self.server,'login_auth',self.server.auth),self.server.host)
                 if not token:return self.reply(401,{'error':'Mật khẩu không đúng'})
                 return self.reply(200,{'ok':True},extra={'Set-Cookie':COOKIE+'='+token+'; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=1800'})
-            if not self.server.sessions.valid(self.token(),self.server.host):return self.reply(401,{'error':'Cần đăng nhập'})
+            if not self.authenticated():return self.reply(401,{'error':'Cần đăng nhập'})
             if self.path=='/api/logout':
                 self.server.sessions.revoke(self.token(),self.server.host);return self.reply(200,{'ok':True},extra={'Set-Cookie':COOKIE+'=; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=0'})
             if self.path!='/api/action':return self.reply(404,{'error':'Không tìm thấy'})
@@ -1225,8 +1238,9 @@ def lan_probe(lan):
     ctx=ssl.create_default_context(cafile=str(CONF/LAN_CA))
     conn=http.client.HTTPSConnection(lan['ip'],lan['port'],context=ctx,timeout=4)
     try:
-        conn.request('GET','/api/status')
-        ensure(conn.getresponse().status==401,'LAN HTTPS phải yêu cầu đăng nhập')
+        conn.request('GET','/api/hub')
+        # A connection originating on TX3 itself is not a trusted browser.
+        ensure(conn.getresponse().status==401,'LAN HTTPS backend phải yêu cầu đăng nhập')
     finally:conn.close()
 
 def display_access(host,lan):
