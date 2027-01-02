@@ -2,10 +2,10 @@
   "schema": 1,
   "releases": {
     "home": {
-      "version": "51",
-      "commit": "2a4e9c47675a4ad2f80e7da345bba60b35e6f3a7",
-      "installer": "dashboard51.py",
-      "notes": "Dashboard V51. Chỉnh thời gian hiện camera khi có chuông từ 5 đến 600 giây trong trình chỉnh sửa Admin và menu iPad. Lưu theo hồ sơ. Ẩn 3 nút nhập và xem bản cũ trên thanh công cụ, giữ quyền camera và dữ liệu.",
+      "version": "52",
+      "commit": "bdf666fb5c7b8e85b020de7b885541a55a8c87ab",
+      "installer": "dashboard52.py",
+      "notes": "NVT Home V52. Tích hợp EVN CSKH: dịch vụ đồng bộ riêng TX3, cấu hình qua Admin, widget Điện EVN tùy chỉnh, chi tiết năng lượng, sản lượng ngày/tháng, hóa đơn, tiền nợ, lịch cắt điện; phân quyền theo tài khoản, không thay đổi bố cục cũ. Kèm khôi phục.",
       "worker": "nvt_worker.js"
     },
     "remote": {
