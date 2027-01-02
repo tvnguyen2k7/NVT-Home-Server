@@ -3,9 +3,9 @@
   "releases": {
     "home": {
       "version": "52",
-      "commit": "bdf666fb5c7b8e85b020de7b885541a55a8c87ab",
+      "commit": "a77028ae6290ff4aec61ba0bfb99fede415e0f6a",
       "installer": "dashboard52.py",
-      "notes": "NVT Home V52. Tích hợp EVN CSKH: dịch vụ đồng bộ riêng TX3, cấu hình qua Admin, widget Điện EVN tùy chỉnh, chi tiết năng lượng, sản lượng ngày/tháng, hóa đơn, tiền nợ, lịch cắt điện; phân quyền theo tài khoản, không thay đổi bố cục cũ. Kèm khôi phục.",
+      "notes": "V52 đã sửa bộ cài: nhận diện đúng phần xử lý Admin trên V51, không phụ thuộc mã tài khoản; cấp quyền ghi riêng EVN và nạp module trong chế độ Python cô lập. Giữ nguyên các tính năng EVN và bố cục Dashboard.",
       "worker": "nvt_worker.js"
     },
     "remote": {
