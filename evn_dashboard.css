@@ -1,0 +1,15 @@
+.evn52tile{display:flex!important;flex-direction:column;align-items:center;justify-content:center;gap:2px;overflow:auto;text-align:center;background:linear-gradient(155deg,#124256,#0b202f)!important;color:#ddf8ff}
+.evn52tile strong{font-size:20px;font-size:clamp(12px,2.8vw,27px);color:#76ebcc}
+.evn52tile small{font-size:11px;line-height:1.2}
+.evn52tile button{padding:2px 8px;font-size:11px;margin:0;min-height:22px;border-radius:8px}
+.evn52dialog{position:fixed;top:0;left:0;right:0;bottom:0;inset:0;z-index:100000;display:flex;flex-direction:column;overflow:auto;background:#091725;color:#dff6ff;padding:12px;box-sizing:border-box;-webkit-overflow-scrolling:touch}
+.evn52top{display:flex;align-items:center;justify-content:space-between;gap:8px;position:sticky;top:0;background:#091725;padding:6px 0;z-index:1}
+.evn52body{max-width:1100px;width:100%;margin:auto}
+.evn52metrics{display:grid;grid-template-columns:repeat(auto-fit,minmax(134px,1fr));gap:8px}
+.evn52metric{background:#142e40;border:1px solid #2e6174;border-radius:14px;padding:12px}
+.evn52metric strong{display:block;color:#81e6cc;margin-top:6px;font-size:22px}
+.evn52bar,.evn52row{display:flex;align-items:center;gap:10px;background:#142b3b;border-radius:8px;padding:7px;margin:4px 0;font-size:13px}
+.evn52bar div{flex:1;background:#254659;height:12px;border-radius:8px;overflow:hidden}
+.evn52bar i{display:block;background:#62d9be;height:100%;border-radius:8px}
+.evn52row{justify-content:space-between;flex-wrap:wrap}
+.evn52status{color:#a7cfdd}

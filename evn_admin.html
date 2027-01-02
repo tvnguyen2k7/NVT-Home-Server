@@ -1,0 +1,11 @@
+<details id="evn52admin" open><summary>Điện EVN · CSKH</summary>
+<p>Đọc số điện, hóa đơn và lịch ngừng cấp điện. Không thanh toán tự động.</p>
+<label>Tài khoản EVN<input id="evn52user" autocomplete="off" maxlength="100"></label>
+<label>Mật khẩu EVN<input id="evn52pw" type="password" autocomplete="new-password" maxlength="256" placeholder="Để trống nếu giữ mật khẩu đã lưu"></label>
+<label>Mã khách hàng (để trống nếu chỉ có một mã)<input id="evn52cust" maxlength="40" list="evn52customers"></label><datalist id="evn52customers"></datalist>
+<label>Tài khoản Dashboard được xem EVN<input id="evn52share" maxlength="500" placeholder="Ví dụ: nvthiem, ipad"></label>
+<p>Admin có quyền xem. Các tài khoản khác chỉ xem khi có tên trong danh sách; gồm cả hóa đơn và tiền nợ.</p>
+<label>Chu kỳ đồng bộ<select id="evn52interval"><option value="60">1 giờ</option><option value="180" selected>3 giờ</option><option value="360">6 giờ</option><option value="720">12 giờ</option></select></label>
+<button type="button" id="evn52save">Lưu kết nối</button><button type="button" class="alt" id="evn52status">Trạng thái</button><button type="button" class="alt" id="evn52refresh">Đồng bộ ngay</button><button type="button" class="alt" id="evn52disable">Ngắt liên kết</button>
+<p id="evn52note" role="status">Bấm Trạng thái để kiểm tra.</p><div id="evn52summary"></div>
+</details>

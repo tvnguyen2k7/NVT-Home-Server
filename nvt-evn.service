@@ -1,0 +1,25 @@
+[Unit]
+Description=NVT EVN CSKH collector
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 -B /opt/nvt/nvt_evn52.py
+Restart=on-failure
+RestartSec=15
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/var/lib/nvt-evn
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+Environment=TZ=Asia/Ho_Chi_Minh
+MemoryMax=160M
+
+[Install]
+WantedBy=multi-user.target
