@@ -1,5 +1,5 @@
 """NVT Home V52 – EVN CSKH service, admin configuration, dashboard widget."""
-import runpy, sys, subprocess, os, stat, fcntl, json, time
+import ast, re, runpy, sys, subprocess, os, stat, fcntl, json, time
 from pathlib import Path
 
 HERE=Path(__file__).resolve().parent
@@ -13,6 +13,37 @@ mark='nvtRelease52'
 EVN_ASSETS=('nvt_evn52.py','nvt-evn.service','EVN-LICENSE.txt','evn_dashboard.js','evn_dashboard.css','evn_admin.html','evn_admin.js')
 
 def asset(n):return (HERE/n).read_text(encoding='utf-8')
+
+def one_re(s,pattern,replace,label):
+    out,count=re.subn(pattern,replace,s)
+    ensure(count==1,'Unsupported Admin UI: '+label)
+    return out
+
+def patch_admin_html(s):
+    # Only patch the actual HTML literal, not code quoted in later HTML3.replace calls.
+    # In run(), use the JSON response anchor, independent of account response handling.
+    nodes=[n for n in ast.parse(s).body if isinstance(n,ast.Assign)
+           and any(isinstance(t,ast.Name) and t.id=='HTML' for t in n.targets)]
+    ensure(len(nodes)==1 and isinstance(nodes[0].value,ast.Constant)
+           and isinstance(nodes[0].value.value,str),'Unsupported Admin HTML')
+    n=nodes[0];lines=s.splitlines(keepends=True)
+    h=''.join(lines[n.lineno-1:n.end_lineno])
+    anchor='<button id="savecfg">Kiểm tra và lưu</button>'
+    h=sub(h,anchor,anchor+asset('evn_admin.html').replace(chr(92),chr(92)*2))
+    starts=list(re.finditer(r'(?m)^\s*async\s+function\s+run\s*\(\s*action\s*,\s*extra\s*,\s*auto\s*\)\s*\{',h))
+    ensure(len(starts)==1,'Unsupported Admin UI: run handler')
+    a=starts[0].start()
+    ends=list(re.finditer(r"(?m)^\s*el\(\s*['\"]enter['\"]\s*\)\s*\.onclick",h[a:]))
+    ensure(len(ends)==1,'Unsupported Admin UI: run boundary')
+    b=a+ends[0].start()
+    handler=h[a:b]
+    response="\n if(action==='evn52'){evn52show(d.evn52,extra.op);el('note').textContent='Điện EVN · '+el('evn52note').textContent;return}"
+    handler=one_re(handler,r'\b(?:var|let|const)\s+d\s*=\s*await\s+r\s*\.\s*json\s*\(\s*\)\s*;',lambda m:m.group()+response,'JSON response')
+    handler=one_re(handler,r'\bfinally\s*\{',lambda m:m.group()+"if(action==='evn52')el('evn52pw').value='';",'run cleanup')
+    h=h[:a]+handler+'\n'+asset('evn_admin.js').replace(chr(92),chr(92)*2)+h[b:]
+    clear="el('evn52pw').value='';el('evn52user').value='';el('evn52cust').value='';el('evn52share').value='';el('evn52summary').textContent='';el('evn52customers').textContent='';el('evn52note').textContent='Bấm Trạng thái để kiểm tra.';"
+    h=one_re(h,r'\bfunction\s+logout\s*\(\s*\)\s*\{',lambda m:m.group()+clear,'logout')
+    return ''.join(lines[:n.lineno-1])+h+''.join(lines[n.end_lineno:])
 
 def build(name,raw):
     ensure(mark.encode() not in raw,'Already installed')
@@ -38,42 +69,45 @@ def build(name,raw):
     elif name=='admin.py':
         anchor="                if action=='account':"
         s=sub(s,anchor,"""                if action=='evn52':
-                    import nvt_evn52
+                    import importlib.util
+                    def evn_admin():
+                        # nvt-admin starts Python with -I; never rely on sys.path.
+                        spec=importlib.util.spec_from_file_location('nvt_evn52_local','/opt/nvt/nvt_evn52.py')
+                        mod=importlib.util.module_from_spec(spec)
+                        spec.loader.exec_module(mod)
+                        return mod.admin(d)
                     try:
-                        return reply(evn52=await asyncio.to_thread(nvt_evn52.admin,d))
+                        return reply(evn52=await asyncio.to_thread(evn_admin))
                     except ValueError as err:
                         return reply(400,error=str(err))
 """+anchor)
-        # Existing admin Gateway & Solar page, no extra top-level section or menu reordering.
-        anchor='<button id="savecfg">Kiểm tra và lưu</button>'
-        import json as _json
-        # HTML is a triple-quoted Python literal; escape literal backslashes, not quotes.
-        html=asset('evn_admin.html').replace('\\','\\\\')
-        s=sub(s,anchor,anchor+html)
-        anchor=" if(action==='account'){"
-        s=sub(s,anchor," if(action==='evn52'){evn52show(d.evn52,extra.op);el('note').textContent='Điện EVN · '+el('evn52note').textContent;return}\n"+anchor)
-        anchor="el('enter').onclick"
-        js=asset('evn_admin.js').replace('\\','\\\\')
-        s=sub(s,anchor,js+'\n'+anchor)
-        # Password field must be cleared, even after failed request or logout.
-        s=sub(s,"finally{busy=false;if(action==='account')","finally{busy=false;if(action==='evn52')el('evn52pw').value='';if(action==='account')")
-        # original logout function only; HTML3 uses the same function.
-        s=sub(s,"function logout(){el('studioLink')","function logout(){el('evn52pw').value='';el('evn52user').value='';el('evn52cust').value='';el('evn52share').value='';el('evn52summary').textContent='';el('evn52customers').textContent='';el('evn52note').textContent='Bấm Trạng thái để kiểm tra.';el('studioLink')")
+        s=patch_admin_html(s)
     s+='\n# '+mark+'\n'
     compile(s,name,'exec')
     return s.encode()
 
 def ctl(*args):
     subprocess.run(['systemctl',*args],check=True,timeout=45)
+def admin_dropin():return unit.parent/'nvt-admin.service.d'/'52-nvt-evn.conf'
+
 def assets():
-    return {root/'nvt_evn52.py':(HERE/'nvt_evn52.py').read_bytes(),unit:(HERE/'nvt-evn.service').read_bytes(),root/'EVN-LICENSE.txt':(HERE/'EVN-LICENSE.txt').read_bytes()}
+    return {admin_dropin():b'[Service]\nReadWritePaths=/var/lib/nvt-evn\n',root/'nvt_evn52.py':(HERE/'nvt_evn52.py').read_bytes(),unit:(HERE/'nvt-evn.service').read_bytes(),root/'EVN-LICENSE.txt':(HERE/'EVN-LICENSE.txt').read_bytes()}
 
 def owned(p):
     return p.resolve()==p and p.is_file() and p.stat().st_uid==0 and not p.stat().st_mode&0o022
 
+def check_extra_dir():
+    dp=admin_dropin().parent
+    if dp.exists() or dp.is_symlink():
+        ensure(dp.resolve()==dp and dp.is_dir() and dp.stat().st_uid==0 and not dp.stat().st_mode&0o022,'Check Admin service override directory')
+
 def install_extra(extra):
+    check_extra_dir()
     data_dir.mkdir(mode=0o700,parents=True,exist_ok=True)
     ensure(data_dir.resolve()==data_dir and data_dir.stat().st_uid==0 and stat.S_IMODE(data_dir.stat().st_mode)==0o700,'Check private /var/lib/nvt-evn')
+    dp=admin_dropin().parent
+    dp.mkdir(mode=0o755,exist_ok=True)
+    check_extra_dir()
     for p,b in extra.items():put(p,b,0o644)
     ctl('daemon-reload')
     ctl('enable','--now','nvt-evn.service')
@@ -125,6 +159,7 @@ def main(op):
             ctl('is-active','--quiet','nvt-evn.service')
             return print('NVT 52 already installed')
         ensure(not any(mark.encode() in v for v in old.values()),'Mixed NVT 52 source')
+        check_extra_dir()
         ensure(not any(p.exists() or p.is_symlink() for p in extra),'Existing EVN files: inspect before updating')
         if data_dir.exists():ensure(data_dir.resolve()==data_dir and data_dir.stat().st_uid==0 and stat.S_IMODE(data_dir.stat().st_mode)==0o700,'Check private EVN directory')
         ensure(not backup.exists(),'Backup exists. Check /root/nvt-dashboard52 before proceeding')
@@ -136,8 +171,8 @@ def main(op):
     try:
         if not undo:install_extra(extra)
         for n in names:put(paths[n],new[n],mode[n])
-        restart(ip,not undo,paths,active)
         if undo:remove_extra(extra)
+        restart(ip,not undo,paths,active)
     except BaseException:
         for n in names:put(paths[n],old[n],mode[n])
         if undo:install_extra(extra)
